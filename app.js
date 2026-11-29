@@ -1253,6 +1253,22 @@ async function showWeather() {
   }
 }
 
+/* ---------- 추천 시기: 월을 누르면 성수기 여부와 추천·비추천 이유 (season.js) ---------- */
+const LEVELS = { P: tx('성수기', 'Peak season'), S: tx('준성수기', 'Shoulder season'), O: tx('비성수기', 'Off-season') };
+const seasonNote = (d, ap, m) => (SEASONS[ap.code] || SEASONS[d.ko] || []).find(x => x[0].includes(m));
+// 나라 전체 설명을 다른 도시에서 볼 때는 그렇다고 알림
+const seasonScope = (d, ap) => SEASONS[ap.code] || cityOf(ap) === cityOf(d.aps[0]) ? ''
+  : esc(tx(` ${d.ko} 대표 지역 기준이라 ${cityOf(ap)} 날씨는 날씨 칸을 함께 확인하세요.`, ` Based on ${d.name} in general, so check the weather panel for ${cityOf(ap)}.`));
+function renderMonth(m) {
+  const box = $('#monthInfo'); if (!box || !current || current.custom) return;
+  const note = seasonNote(current, curAp, m), good = factsOf(current, curAp).best.includes(m), isTrip = m === parseD(S.d1).getMonth() + 1;
+  box.innerHTML = `<p class="month-head"><b>${monthName(m)}</b>${note ? `<span class="lv lv-${note[1]}">${LEVELS[note[1]]}</span>` : ''}
+    <span class="rec${good ? ' yes' : ''}">${good ? tx('👍 추천해요', '👍 Recommended') : tx('🤔 추천하지 않아요', '🤔 Not recommended')}</span>${isTrip ? `<small>${tx('내 여행 날짜', 'Your travel month')}</small>` : ''}</p>
+    ${note ? `<p>${esc(tx(note[2], note[3]))}</p>` : ''}`;
+  $$('.mo[data-month]').forEach(b => { const on = +b.dataset.month === m; b.classList.toggle('on', on); b.setAttribute('aria-pressed', on); });
+}
+$('#main').addEventListener('click', e => { const b = e.target.closest('.mo[data-month]'); if (b) renderMonth(+b.dataset.month); });
+
 /* ---------- 여행 정보: 날씨 · 추천 시기 · 환율 계산기 · 예산 · 꿀팁 ---------- */
 function renderInfo() {
   const c = current, I = c.custom ? c.info : factsOf(c, curAp), box = $('#sec-info'); if (!box) return;
@@ -1264,9 +1280,10 @@ function renderInfo() {
     <div class="info-grid">
       <div class="panel" id="wxBox"><h4>🌤 ${tx('날씨', 'Weather')}</h4><div class="skeleton-line"></div></div>
       ${I.best ? `<div class="panel"><h4>📅 ${tx('추천 시기', 'Best time')} · ${esc(I.season)}</h4>
-        <div class="months">${Array.from({ length: 12 }, (_, i) => i + 1).map(k =>
-          `<span class="mo${I.best.includes(k) ? ' best' : ''}${k === tripM ? ' trip' : ''}" title="${monthName(k)}${I.best.includes(k) ? tx(' 추천', ' · recommended') : ''}">${k}</span>`).join('')}</div>
-        <p class="muted small">${I.best.includes(tripM) ? tx(`✅ 여행 날짜(${tripM}월)는 추천 시기예요`, `✅ Your travel month (${MON[tripM - 1]}) is a recommended time`) : tx(`ℹ️ 여행 날짜(${tripM}월)는 추천 시기가 아니에요`, `ℹ️ Your travel month (${MON[tripM - 1]}) is outside the best season`)}</p></div>` : ''}
+        <div class="months" role="group" aria-label="${tx('월별 여행 시기', 'Travel season by month')}">${Array.from({ length: 12 }, (_, i) => i + 1).map(k =>
+          `<button type="button" class="mo${I.best.includes(k) ? ' best' : ''}${k === tripM ? ' trip' : ''}" data-month="${k}" aria-label="${monthName(k)}${I.best.includes(k) ? tx(' 추천', ', recommended') : ''}">${k}</button>`).join('')}</div>
+        <div class="month-info" id="monthInfo" aria-live="polite"></div>
+        <p class="muted small">${tx('월을 누르면 성수기 여부와 이유를 볼 수 있어요. 초록색은 추천하는 달이에요.', 'Tap a month to see how busy it is and why. Green months are recommended.')}${seasonScope(c, curAp)}</p></div>` : ''}
       ${c.cur ? `<div class="panel" id="calcBox"><h4>💱 ${tx('환율 계산기', 'Currency converter')}</h4><p class="muted">${tx('환율 불러오는 중…', 'Loading rates…')}</p></div>` : ''}
       ${I.budget ? `<div class="panel" id="budgetBox"><h4>💰 ${tx('1일 예상 경비', 'Daily budget')} <small class="muted">${tx('1인 · 숙박 포함', 'per person, incl. lodging')}</small></h4>
         <div class="budget" role="group" aria-label="${tx('경비 수준 선택', 'Choose a spending level')}">${TIERS.map((l, i) => `<button type="button" class="tier" data-tier="${i}"><small>${l}</small><b>${money(I.budget[i])}</b></button>`).join('')}</div>
@@ -1275,7 +1292,7 @@ function renderInfo() {
       ${I.tips ? `<div class="panel"><h4>💡 ${tx('현지 꿀팁', 'Local tips')}</h4><ul class="tips">${I.tips.map(t => `<li>${esc(t)}</li>`).join('')}</ul>
         ${EN ? '' : '<a class="link" href="https://www.0404.go.kr/" target="_blank" rel="noopener">🛡 외교부 해외안전여행에서 여행경보 확인 →</a>'}</div>` : ''}
     </div>`;
-  renderCalc(); renderBudget();
+  renderCalc(); renderBudget(); renderMonth(tripM);
   // 제목 옆 배지도 '선택한 여행 날짜' 기준 (오늘 기준과 섞이지 않게)
   const badge = $('#seasonBadge');
   if (badge) badge.innerHTML = I.best?.includes(tripM) ? `<span class="now-good">${tx(`${tripM}월 여행 추천 시기`, `Great in ${MON[tripM - 1]}`)}</span>` : '';
