@@ -1504,7 +1504,10 @@ $('#main').addEventListener('click', e => {
     else { updateTrip(t.id, { trip: S.trip, d1: S.d1, d2: S.trip === 'oneway' ? S.d1 : S.d2 }); toast(tx('여행 날짜를 바꿨어요 · 편집한 일정과 체크리스트는 그대로예요', 'Trip dates changed · your plan and checklist are kept')); }
     renderPlan();
   } else if (act === 'share') shareLink(planURL(), tx(`${current.ko} 여행 일정 · 떠날지도`, `${current.name} itinerary · Maybe Go`), tx(`${cityOf(curAp)} 여행 일정을 확인해 보세요`, `Take a look at this ${cityOf(curAp)} itinerary`), tx('일정 링크를 복사했어요', 'Itinerary link copied'));
-  else if (act === 'keep') keepShared(b);
+  else if (act === 'map') {
+    mapOpen = !mapOpen; store.set('map', mapOpen); renderPlan();
+    $('#planBody [data-act="map"]')?.focus({ preventScroll: true });
+  } else if (act === 'keep') keepShared(b);
   else if (act === 'close') closeShared();
   else editPlan(act, b.dataset.spot);
 });
@@ -1779,10 +1782,11 @@ function renderPlan() {
       : `<button type="button" class="btn${editing ? '' : ' ghost'}" data-act="toggle" aria-pressed="${editing}">${editing ? tx('✓ 편집 끝내기', '✓ Done editing') : tx('✏️ 일정 편집', '✏️ Edit plan')}</button>
       ${custom ? `<button type="button" class="btn ghost" data-act="reset">↺ ${tx('추천 일정으로 되돌리기', 'Reset to suggested')}</button>` : ''}`}
       <button type="button" class="btn ghost" data-act="share">🔗 ${tx('일정 링크 공유', 'Share plan link')}</button>
+      ${center ? `<button type="button" class="btn ghost" data-act="map" aria-expanded="${mapOpen}" aria-controls="planMapWrap">🗺 ${mapOpen ? tx('지도 닫기', 'Hide map') : tx('지도 보기', 'Show map')}</button>` : ''}
       ${sv ? `<p>📩 ${tx('공유받은 일정을 보고 있어요. 저장하기 전에는 내 일정이 바뀌지 않아요.', 'You are viewing a shared plan. Your own plan stays unchanged until you save.')}${sv.expired ? tx(' 보낸 일정의 날짜가 지나서 날짜를 새로 넣었어요. 위에서 여행 날짜를 골라 주세요.', ' Its dates have passed, so new ones were filled in. Pick your dates above.') : ''}${sv.missing ? tx(` 지금은 목록에 없는 명소 ${sv.missing}곳은 빠졌어요.`, ` ${plural(sv.missing, 'sight')} no longer listed ${sv.missing === 1 ? 'was' : 'were'} left out.`) : ''}</p>` : ''}
       ${editing ? `<p>${tx('▲▼로 순서를 바꾸고, 날짜를 골라 옮기거나 뺄 수 있어요. 시간은 자동으로 다시 계산되고, 편집한 일정은 이 브라우저에 저장돼요.', 'Use ▲▼ to reorder, pick a day to move a sight, or remove it. Times recalculate automatically and your edits are saved in this browser.')}</p>` : ''}
     </div>
-    <div class="map-wrap" id="planMapWrap">
+    <div class="map-wrap" id="planMapWrap" ${mapOpen && center ? '' : 'hidden'}>
       <div class="map-days" role="group" aria-label="${tx('지도에 표시할 날짜', 'Days shown on the map')}"><button type="button" class="chip sm on" data-day="all">${tx('전체', 'All')}</button>${timeline.map((p, i) =>
         p.rows.some(r => r.spot && spotGeo(r.spot)) ? `<button type="button" class="chip sm" data-day="${i}"><i class="dot" style="background:${DAY_COLORS[i % DAY_COLORS.length]}"></i>${dayNo(i)}</button>` : '').join('')}</div>
       <div class="plan-map" id="planMap" role="img" aria-label="${esc(tx(`${city} 일정 지도`, `${city} plan map`))}"></div>
@@ -1810,7 +1814,7 @@ function renderPlan() {
 
 /* ---------- 일정 지도 (Leaflet + OpenStreetMap) ---------- */
 const DAY_COLORS = ['#ff6b4a', '#2f80ed', '#12a150', '#a855f7', '#f59e0b', '#0ea5e9', '#e11d48', '#64748b', '#14b8a6', '#8b5cf6'];
-let planMap = null, leafletP = null;
+let planMap = null, leafletP = null, mapOpen = store.get('map') === true;   // 지도는 '지도 보기'를 눌렀을 때만 (선택은 기억)
 // 지도 라이브러리(Leaflet)는 일정 지도를 처음 그릴 때만 불러옴 → 첫 화면이 가벼워짐
 function loadLeaflet() {
   if (typeof L !== 'undefined') return Promise.resolve();
@@ -1825,9 +1829,9 @@ function loadLeaflet() {
 }
 function drawPlanMap(timeline, center) {
   const wrap = $('#planMapWrap');
-  if (!center) { wrap.hidden = true; return; }
+  if (!center || !mapOpen) { planMap?.remove(); planMap = null; return; }
   loadLeaflet().then(() => { if (wrap.isConnected) paintPlanMap(timeline, center); },
-                     () => { wrap.hidden = true; });   // 지도 라이브러리를 못 불러오면 숨김
+                     () => { wrap.hidden = true; toast(tx('지도를 불러오지 못했어요', 'Could not load the map')); });
 }
 function paintPlanMap(timeline, center) {
   planMap?.remove();
