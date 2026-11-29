@@ -1360,7 +1360,77 @@ function renderCalc() {
   $$('[data-amt]', box).forEach(b => b.addEventListener('click', () => { L.value = b.dataset.amt; L.dispatchEvent(new Event('input')); }));
 }
 
-/* ---------- 추천 일정 (♥ 저장한 명소 우선) ---------- */
+/* ---------- 여행 취향: 숙소 · 액티비티 · 식당 · 일정 속도 (선택지는 taste.js, 숙소는 hotels.js) ---------- */
+const TASTE_GROUPS = [
+  ['stay', tx('숙소', 'Stay'), TASTE_STAY, false], ['act', tx('액티비티', 'Activities'), TASTE_ACT, true],
+  ['food', tx('식당', 'Food'), TASTE_FOOD, true], ['pace', tx('일정 속도', 'Pace'), TASTE_PACE, false]];
+function getTaste() {
+  const t = store.get('taste') || {};
+  const one = (v, list, d) => list.some(x => x[0] === v) ? v : d;
+  const many = (v, list) => Array.isArray(v) ? list.map(x => x[0]).filter(k => v.includes(k)) : [];
+  return { stay: one(t.stay, TASTE_STAY, ''), act: many(t.act, TASTE_ACT), food: many(t.food, TASTE_FOOD), pace: one(t.pace, TASTE_PACE, 'normal') };
+}
+const tasteName = (list, k) => { const x = list.find(v => v[0] === k); return x ? tx(x[2], x[3]) : ''; };
+function setTaste(group, key) {
+  const t = getTaste();
+  if (group === 'act' || group === 'food') t[group] = t[group].includes(key) ? t[group].filter(k => k !== key) : [...t[group], key];
+  else t[group] = group === 'stay' && t.stay === key ? '' : key;   // 숙소는 다시 누르면 선택 해제
+  store.set('taste', t);
+}
+const tasteMatch = (s, acts) => acts.filter(a => spotTags(s.ko).includes(a));
+// 고른 액티비티가 골고루 앞에 오도록 분류별로 번갈아 뽑고, 해당 없는 명소는 원래 순서로 뒤에
+function byTaste(list, acts) {
+  const queues = acts.map(a => list.filter(s => spotTags(s.ko).includes(a))), out = [];
+  while (queues.some(q => q.length)) queues.forEach(q => { while (q.length) { const s = q.shift(); if (!out.includes(s)) { out.push(s); break; } } });
+  return [...out, ...list.filter(s => !out.includes(s))];
+}
+// 추천 숙소는 대표 공항과 같은 도시를 볼 때만 (가성비 · 중급 · 럭셔리 순)
+const hotelsFor = (d, ap) => !d.custom && cityOf(ap) === cityOf(d.aps[0]) && HOTELS[d.ko] || [];
+function pickedHotel(d, ap, stay) {
+  const h = hotelsFor(d, ap)[TASTE_STAY.findIndex(x => x[0] === stay)];
+  return h ? { name: h[0], area: tx(h[1], h[2]), type: tx(h[3], h[4]), q: `${h[0]} ${ap.en}` } : null;
+}
+// 맛집 거리·시장 가운데 그 끼니에 갈 만한 곳 (요일 한정 장터는 빼고, 점심엔 야시장, 저녁엔 낮 시장 제외)
+function mealStreets(ap) {
+  const raw = (CITY_FOOD[SPOT_ALIAS[ap.code] || ap.code]?.street || '').split(';').filter(Boolean), ok = { lunch: [], dinner: [] };
+  cityFood(ap).street.forEach((x, i) => {
+    const about = raw[i].split('|').slice(0, 2).join(' ');
+    if (/주말|일요|[월화수목금토]요일|선데이/.test(about)) return;
+    if (!/야시장|야타이|포장마차|야간|밤/.test(about)) ok.lunch.push(x);
+    if (/야시장/.test(about) || !/시장|마켓|아침|점심|마르크트/.test(about)) ok.dinner.push(x);
+  });
+  return ok;
+}
+function tastePanel(c, t, { custom, all, placed }) {
+  const rows = TASTE_GROUPS.map(([g, label, list, multi]) => `
+    <div class="taste-row" role="group" aria-label="${label}"><span>${label}${multi ? `<small>${tx('여러 개', 'pick any')}</small>` : ''}</span><div>${list.map(([k, ic, ko, en]) => {
+      const on = multi ? t[g].includes(k) : t[g] === k;
+      return `<button type="button" class="chip sm${on ? ' on' : ''}" data-taste="${g}" data-val="${k}" aria-pressed="${on}">${ic} ${tx(ko, en)}</button>`;
+    }).join('')}</div></div>`).join('');
+  const notes = [], city = cityOf(curAp), hotel = pickedHotel(c, curAp, t.stay);
+  if (custom) notes.push(tx("직접 편집했거나 공유받은 일정은 명소와 순서를 바꾸지 않고, 숙소·식당 취향만 반영해요. '추천 일정으로 되돌리기'를 누르면 취향대로 다시 짜요.", 'Edited and shared plans keep their sights and order; only stay and food choices apply. Reset to the suggested plan to rebuild it around your taste.'));
+  else if (t.act.length) {
+    const n = placed.filter(s => tasteMatch(s, t.act).length).length;
+    const none = t.act.filter(a => !all.some(s => spotTags(s.ko).includes(a))).map(a => tasteName(TASTE_ACT, a));
+    if (n) notes.push(tx(`고른 액티비티에 맞는 명소 ${n}곳을 일정에 넣었어요.`, `${plural(n, 'sight')} matching your activities made it into the plan.`));
+    if (none.length) notes.push(tx(`${city} 추천 목록에는 '${none.join(', ')}' 명소가 없어요.`, `Our ${city} list has nothing under ${none.join(', ')}.`));
+  }
+  if (!custom && t.pace === 'full' && placed.length === all.length) notes.push(tx(`${city} 추천 명소를 모두 넣어서 남는 시간은 자유 시간이에요.`, `Every suggested sight in ${city} is already in, so the rest is free time.`));
+  if (t.food.includes('M') || t.food.includes('R') || t.food.includes('C')) notes.push(tx('식당·카페는 특정 가게가 아니라 지도 검색으로 연결돼요. 영업 요일과 시간은 지도에서 확인하세요.', 'Food and café choices link to map searches, not specific venues. Check opening days and hours on the map.'));
+  if (t.stay && !hotel) notes.push(tx(`추천 숙소 이름은 ${cityOf(c.aps[0])}에서만 알려드려요. ${city} 숙소는 아래 호텔 칸에서 검색해 주세요.`, `Named hotel picks are only for ${cityOf(c.aps[0])}. Search ${city} stays in the Hotels section below.`));
+  if (!t.stay && !t.act.length && !t.food.length && t.pace === 'normal') notes.push(tx('취향을 고르면 일정이 바로 바뀌어요. 선택은 이 브라우저에 저장돼요.', 'Pick what you like and the plan updates right away. Choices are saved in this browser.'));
+  return `<h4>🎯 ${tx('내 취향으로 일정 제안', 'Plan around your taste')}</h4>${rows}
+    ${hotel ? `<p class="taste-hotel">🏨 <b>${esc(hotel.name)}</b> <small>${esc(hotel.area)} · ${esc(hotel.type)}</small> <a class="link sm" href="#sec-hotels">${tx('숙소 보기 ↓', 'See stays ↓')}</a></p>` : ''}
+    ${notes.map(n => `<p class="muted small">${esc(n)}</p>`).join('')}`;
+}
+$('#main').addEventListener('click', e => {
+  const b = e.target.closest('button[data-taste]'); if (!b || !current || current.custom) return;
+  const { taste: group, val } = b.dataset, from = b.closest('.block').id;
+  setTaste(group, val); renderPlan(); if (group === 'stay') renderTravel();
+  $(`#${from} button[data-taste="${group}"][data-val="${val}"]`)?.focus({ preventScroll: true });
+});
+
+/* ---------- 추천 일정 (♥ 저장한 명소 우선, 취향 반영) ---------- */
 // 항공편 시각(현지)은 저장한 여행별(저장 전에는 도착 공항별)로 기억. 넣지 않으면 14시 도착 · 14시 출발로 계산
 const FLIGHT_DEFAULT = { arr: '14:00', dep: '14:00' };
 const ARRIVE_LEAD = 120;    // 도착 후 입국 심사·시내 이동·숙소까지 걸리는 시간(분)
@@ -1505,7 +1575,10 @@ function renderPlan() {
   // 선택한 도착 도시의 명소만 사용. ♥ 저장한 곳을 먼저 넣고, 남는 날은 추천 명소로 채움
   const all = spotsFor(c, curAp), savedNames = savedFor(c);
   const picked = all.filter(s => savedNames.includes(s.ko)), useSaved = picked.length > 0;
-  const spots = [...picked, ...all.filter(s => !picked.includes(s))];
+  const taste = getTaste(), matches = s => tasteMatch(s, taste.act).length > 0;
+  const spots = [...picked, ...byTaste(all.filter(s => !picked.includes(s)), taste.act)];
+  const per = { slow: 1, normal: 2, full: 3 }[taste.pace];   // 하루에 도는 시내 명소 수
+  const dayStart = taste.pace === 'slow' ? 10 * 60 : 9 * 60;
   const isPicked = s => picked.includes(s);
   const days = S.trip === 'oneway' ? 4 : Math.min(10, Math.max(1, nights() + 1));
   const near = spots.filter(s => !s.g), groups = [];
@@ -1549,15 +1622,18 @@ function renderPlan() {
       p.g = p.list[0]?.g || '';
     });
   } else {
-    if (days === 1) plan[0].list = takeNear(2);
+    const short = Math.max(1, per - 1);   // 도착·출국처럼 시간이 짧은 날
+    if (days === 1) plan[0].list = takeNear(per);
     else {
-      plan[0].list = takeFit(firstStart <= 11 * 60 ? 2 : 1, firstStart, Math.min(23 * 60, endBy(0)));
+      plan[0].list = takeFit(firstStart <= 11 * 60 ? per : short, firstStart, Math.min(23 * 60, endBy(0)));
       for (let i = 1; i < days - 1; i++) {
-        const far = gi < groups.length && ((i % 2 === 0) || !queue.length);
+        // 고른 취향과 맞지 않는 근교는, 취향에 맞는 시내 명소가 남아 있으면 뒤로 미룸
+        const skip = gi < groups.length && taste.act.length && !groups[gi].list.some(matches) && queue.some(matches);
+        const far = gi < groups.length && ((i % 2 === 0 && !skip) || !queue.length);
         if (far) { plan[i].g = groups[gi].g; plan[i].list = groups[gi++].list; }
-        else plan[i].list = takeNear(2);
+        else plan[i].list = per > 2 ? takeFit(per, dayStart, 22 * 60) : takeNear(per);
       }
-      plan[days - 1].list = hasReturn ? takeFit(outAt >= 17 * 60 ? 2 : 1, 9 * 60, outAt) : takeNear(1);
+      plan[days - 1].list = hasReturn ? takeFit(outAt >= 17 * 60 ? per : short, dayStart, outAt) : takeNear(short);
     }
     // 밤(야간) 명소 두 곳이 같은 날 몰리면 밤늦게 끝나므로, 야간 명소가 없는 다른 시내 일정의 낮 명소와 하나를 맞바꿈
     const isLate = s => spotMeta(s).slot === '야간';
@@ -1578,18 +1654,42 @@ function renderPlan() {
 
   // 시간표 만들기: 정해진 순서대로 이동시간 → 머무는 시간 → 점심·저녁 끼워 넣기
   const foods = cityFood(curAp).food;
-  let foodIdx = 0;
+  const streets = cityFood(curAp).street, eats = mealStreets(curAp);
+  const lunchStyles = taste.food.filter(k => k === 'L' || k === 'M'), dinnerStyles = taste.food.filter(k => k !== 'C');
+  const hotel = pickedHotel(c, curAp, taste.stay);
+  let foodIdx = 0, streetIdx = 0, lunches = 0, dinners = 0;
   const nextFood = () => foods.length ? foods[foodIdx++ % foods.length] : null;
+  const find = (what, s) => mapLink(`${what} near ${s?.en || curAp.en}`);
   const timeline = plan.map((p, i) => {
     const rows = [], first = i === 0, isLast = leave(i), limit = endBy(i), kept = [];
     // 첫날은 도착 후 입국 심사·숙소 이동을 마친 시각부터 (이른 도착이면 9시부터)
-    let t = first ? firstStart : p.g ? 8 * 60 : 9 * 60, prev = center, lunch = first && firstStart > 13.5 * 60, dinner = false;
-    const meal = kind => { const f = nextFood(); rows.push({ kind: 'meal', time: t, text: `${kind === 'lunch' ? tx('🍜 점심', '🍜 Lunch') : tx('🍽 저녁', '🍽 Dinner')}${f ? ' · ' + f.n : ''}`, near: rows.filter(r => r.spot).at(-1)?.spot }); t += kind === 'lunch' ? 60 : 75; kind === 'lunch' ? lunch = true : dinner = true; };
-    if (first) rows.push({ kind: 'note', time: arrive, exact: true, text: tx(`✈ ${curAp.name} 도착 · 입국 심사 후 ${area} ${arrive < 13 * 60 ? '숙소에 짐 맡기기' : '숙소 체크인'}`, `✈ Arrive at ${curAp.name} · after immigration, ${arrive < 13 * 60 ? 'drop your bags' : 'check in'} at your ${area} stay`) + (arrive + ARRIVE_LEAD >= 21 * 60 ? tx(' · 늦은 도착이라 첫날은 쉬어 가요', ' · late arrival, so rest on day one') : '') });
+    let t = first ? firstStart : p.g ? 8 * 60 : dayStart, prev = center, lunch = first && firstStart > 13.5 * 60, dinner = false, cafe = false;
+    // 식당 취향: 고른 방식을 번갈아 제안 (점심은 대표 음식·길거리, 저녁은 분위기 레스토랑까지)
+    const meal = kind => {
+      const isLunch = kind === 'lunch', styles = isLunch ? lunchStyles : dinnerStyles;
+      const style = styles.length ? styles[(isLunch ? lunches++ : dinners++) % styles.length] : 'L';
+      const head = isLunch ? tx('점심', 'Lunch') : tx('저녁', 'Dinner'), near = rows.filter(r => r.spot).at(-1)?.spot;
+      let row;
+      if (style === 'M') {
+        const pool = p.g ? [] : eats[kind];   // 근교 날은 그 도시 시장 대신 명소 주변
+        const k = pool.findIndex((_, j) => !rows.some(r => r.st === pool[(streetIdx + j) % pool.length].n));
+        const st = k < 0 ? null : pool[(streetIdx + k) % pool.length];
+        if (st) streetIdx += k + 1;
+        row = { st: st?.n, text: `🏮 ${head} · ${st ? st.n : tx('근처 시장·맛집 거리', 'a market or food street nearby')}`, href: st ? mapLink(`restaurants near ${st.q}`) : find('food market', near), link: tx('근처 맛집 보기', 'Food nearby') };
+      } else if (style === 'R') row = { text: `🍷 ${head} · ${tx('분위기 좋은 레스토랑', 'a nice restaurant')}`, href: find('fine dining', near), link: tx('레스토랑 찾기', 'Find restaurants') };
+      else { const f = nextFood(); row = { text: `${isLunch ? '🍜' : '🍽'} ${head}${f ? ' · ' + f.n : ''}`, href: find('restaurants', near), link: tx('주변 맛집', 'Food nearby') }; }
+      rows.push({ kind: 'meal', time: t, ...row }); t += isLunch ? 60 : 75; isLunch ? lunch = true : dinner = true;
+    };
+    const coffee = (at, s) => { rows.push({ kind: 'meal', time: at, text: tx('☕ 카페·디저트 타임', '☕ Café & dessert break'), href: find('cafe dessert', s), link: tx('카페 찾기', 'Find cafés') }); cafe = true; };
+    // 오후에 빈 시간이 있으면 카페를 넣음 (until: 다음 일정이 시작하는 시각)
+    const coffeeGap = until => { const at = Math.max(t, 15 * 60); if (taste.food.includes('C') && !cafe && at <= 17 * 60 && until - at >= 40) coffee(at, rows.filter(r => r.spot).at(-1)?.spot); };
+    const stayAt = hotel ? tx(`${hotel.name}(${hotel.area})에 ${arrive < 13 * 60 ? '짐 맡기기' : '체크인'}`, `${arrive < 13 * 60 ? 'drop your bags' : 'check in'} at ${hotel.name} (${hotel.area})`)
+      : tx(`${area} ${arrive < 13 * 60 ? '숙소에 짐 맡기기' : '숙소 체크인'}`, `${arrive < 13 * 60 ? 'drop your bags' : 'check in'} at your ${area} stay`);
+    if (first) rows.push({ kind: 'note', time: arrive, exact: true, text: tx(`✈ ${curAp.name} 도착 · 입국 심사 후 ${stayAt}`, `✈ Arrive at ${curAp.name} · after immigration, ${stayAt}`) + (arrive + ARRIVE_LEAD >= 21 * 60 ? tx(' · 늦은 도착이라 첫날은 쉬어 가요', ' · late arrival, so rest on day one') : '') });
     const tripNote = p.g ? { kind: 'note', time: t, text: tx(`🚆 근교 당일치기 · ${p.g}(으)로 출발`, `🚆 Day trip · leave for ${p.g}`) } : null;
     if (tripNote) rows.push(tripNote);
     p.list.forEach((s, k) => {
-      const before = { n: rows.length, t, lunch, dinner, foodIdx };
+      const before = { n: rows.length, t, lunch, dinner, cafe, foodIdx, streetIdx, lunches, dinners };
       const m = spotMeta(s), mv = travel(prev, spotGeo(s)), mvMin = mv?.min || 0;
       const free = () => rows.push({ kind: 'free', time: t, text: tx('☕ 자유 시간 · 쇼핑, 카페, 숙소 휴식', '☕ Free time · shopping, cafés, a rest') });
       if (!lunch && t >= 11 * 60 && t <= 14.5 * 60) meal('lunch');
@@ -1598,8 +1698,8 @@ function renderPlan() {
       // (직접 편집해 낮 명소를 뒤에 두었다면 기다리지 않고 순서대로)
       if (isEvening(s) && p.list.slice(k + 1).every(isEvening) && t + mvMin < want) {
         if (!lunch && t <= 14.5 * 60) { if (12 * 60 - t >= 90) free(); t = Math.max(t, 12 * 60); meal('lunch'); }
-        if (!dinner && want >= 18 * 60 && t <= 18.5 * 60) { if (18 * 60 - t >= 90) free(); t = Math.max(t, 18 * 60); meal('dinner'); }
-        if (want - mvMin - t >= 90) free();
+        if (!dinner && want >= 18 * 60 && t <= 18.5 * 60) { if (18 * 60 - t >= 90) { free(); coffeeGap(18 * 60); } t = Math.max(t, 18 * 60); meal('dinner'); }
+        if (want - mvMin - t >= 90) { free(); coffeeGap(want - mvMin); }
         t = Math.max(t, want - mvMin);
       }
       if (mv) { rows.push({ kind: 'move', text: mv.text }); t += mvMin; }
@@ -1611,18 +1711,19 @@ function renderPlan() {
       t += Math.round(m.stay * 60);
       const late = t + (p.g ? travel(spotGeo(s), center)?.min || 0 : 0) > limit;
       // 추천 일정: 공항에 가야 하는 시각을 넘기면 넣기 전 상태로 되돌리고 '더 둘러볼 곳'으로 보냄
-      if (late && !custom) { rows.length = before.n; ({ t, lunch, dinner, foodIdx } = before); return; }
+      if (late && !custom) { rows.length = before.n; ({ t, lunch, dinner, cafe, foodIdx, streetIdx, lunches, dinners } = before); return; }
       // 직접 넣은 명소는 빼지 않고 알려 줌
       row.warn = late ? tx('공항에 가야 하는 시각을 넘겨요', 'Runs past the time to leave for the airport') : t > 23 * 60 ? tx('밤 11시 이후에 끝나요', 'Ends after 11 pm') : '';
       prev = spotGeo(s) || prev; kept.push(s);
+      if (taste.food.includes('C') && !cafe && t >= 13.5 * 60 && t <= 17 * 60 && t + 40 <= limit) { coffee(t, s); t += 40; }
     });
     if (tripNote && !kept.length) rows.splice(rows.indexOf(tripNote), 1);   // 근교 명소를 하나도 못 넣었으면 출발 안내도 뺌
     // 일정이 일찍 끝나면 점심 → 맛집 거리·시장 자유 시간으로 채움
-    const streets = cityFood(curAp).street;
     if (!lunch && t <= 14.5 * 60 && Math.max(t, 12 * 60) + 60 <= limit) { t = Math.max(t, 12 * 60); meal('lunch'); }
     if (!isLast && !p.g && kept.length && t < 16 * 60) {   // 근교 날은 그 도시 맛집 거리를 추천하지 않음
       const st = streets.length ? streets[i % streets.length] : null;
       rows.push({ kind: 'free', time: t, text: st ? tx(`☕ 자유 시간 · ${st.n} 구경 (${st.d})`, `☕ Free time · explore ${st.n} (${st.d})`) : tx('☕ 자유 시간 · 쇼핑, 카페, 산책', '☕ Free time · shopping, cafés, a stroll') });
+      if (taste.food.includes('C') && !cafe && t <= 15 * 60 && 16 * 60 <= limit) coffee(15 * 60, kept.at(-1));
       t = 17 * 60;
     }
     if (kept.at(-1)?.g) { const back = travel(prev, center); if (back) { rows.push({ kind: 'move', text: tx(back.text.replace(/^(\S+)/, '$1 숙소로'), back.text + ' back to your stay') }); t += back.min; } }
@@ -1647,17 +1748,18 @@ function renderPlan() {
       <button type="button" data-act="remove" ${id} aria-label="${esc(tx(`${s.ko} 일정에서 빼기`, `Remove ${nm(s)} from the plan`))}">${tx('빼기', 'Remove')}</button></div>`;
   };
   const hm = clock, rowTime = r => r.time == null ? '' : r.exact ? exactTime(r.time) : hm(r.time);
-  const nearMap = s => mapLink('restaurants near ' + (s?.en || curAp.en));
   const text = timeline.map((p, i) => `[${dayLabel(i)}${p.g ? tx(' · 근교 ', ' · Day trip: ') + p.g : ''}]\n` + p.rows.filter(r => r.kind !== 'move').map(r =>
     `${r.time != null ? rowTime(r) + ' ' : ''}${r.spot ? nm(r.spot) : r.text}`).join('\n')).join('\n\n');
   // 시각 입력칸은 처음 한 번만 만듦 (입력하는 동안 다시 그리면 커서가 사라지므로 제목과 본문만 갱신)
   if (!$('#planBody', box)) box.innerHTML = `<div class="block-title" id="planHead"></div>
+    <div class="panel taste" id="tasteBox"></div>
     <div class="flight-times">
       <label><span>✈ ${tx('현지 도착', 'Arrival (local)')}</span><input type="time" data-flight="arr" required></label>
       <label id="depField"><span>🛫 ${tx('귀국편 출발', 'Return flight')}</span><input type="time" data-flight="dep" required></label>
       <p>${tx("항공권에 적힌 현지 시각을 넣으면 일정이 맞춰져요. 도착일은 '가는 날', 출발일은 '오는 날' 기준이에요. 도착 2시간 뒤부터 움직이고, 출발 3시간 전에 공항으로 가는 것으로 계산해요.", 'Enter the local times on your ticket and the plan adjusts. You arrive on the departure date and fly home on the return date. The plan starts 2 hours after landing and leaves for the airport 3 hours before departure.')}</p>
     </div>
     <div id="planBody"></div>`;
+  $('#tasteBox', box).innerHTML = tastePanel(c, taste, { custom: custom || !!sv, all, placed });
   $$('[data-flight]', box).forEach(el => { if (el !== document.activeElement) el.value = ft[el.dataset.flight]; });
   $('#depField', box).hidden = !hasReturn;
   const kind = sv ? tx('공유받은 일정', 'Shared plan') : custom ? tx('내 일정', 'My plan') : tx('추천 일정', 'Suggested plan');
@@ -1690,8 +1792,8 @@ function renderPlan() {
         ${p.g ? `<p class="day-tag">🚆 ${tx('근교 당일치기', 'Day trip')} · ${esc(p.g)}</p>` : ''}
         <ol class="tl">${p.rows.map(r => r.kind === 'move' ? `<li class="tl-move">${esc(r.text)}</li>`
           : r.kind === 'spot' ? `<li class="tl-spot${isPicked(r.spot) ? ' picked' : ''}"><span class="tm">${hm(r.time)}</span><div>${isPicked(r.spot) ? '<span class="pk" aria-label="saved">♥</span> ' : ''}<b>${esc(nm(r.spot))}</b>
-              <small>${tx(`${r.m.stay}시간`, `${r.m.stay} h`)} · ${esc(r.m.fee)}${r.m.note ? ` · <em>${esc(r.m.note)}</em>` : ''}${r.inside ? tx(' · 점심은 안에서', ' · lunch inside') : ''}</small>${r.warn ? `<small><em>⚠ ${r.warn}</em></small>` : ''}${editing ? tools(r.spot, i, p.list.indexOf(r.spot)) : ''}</div></li>`
-          : r.kind === 'meal' ? `<li class="tl-meal"><span class="tm">${rowTime(r)}</span><div>${esc(r.text)} <a class="link sm" href="${nearMap(r.near)}" target="_blank" rel="noopener">${tx('주변 맛집', 'Food nearby')}</a></div></li>`
+              <small>${tx(`${r.m.stay}시간`, `${r.m.stay} h`)} · ${esc(r.m.fee)}${r.m.note ? ` · <em>${esc(r.m.note)}</em>` : ''}${r.inside ? tx(' · 점심은 안에서', ' · lunch inside') : ''}</small>${tasteMatch(r.spot, taste.act).length ? `<small class="tl-tag">🎯 ${esc(tasteMatch(r.spot, taste.act).map(a => tasteName(TASTE_ACT, a)).join(' · '))}</small>` : ''}${r.warn ? `<small><em>⚠ ${r.warn}</em></small>` : ''}${editing ? tools(r.spot, i, p.list.indexOf(r.spot)) : ''}</div></li>`
+          : r.kind === 'meal' ? `<li class="tl-meal"><span class="tm">${rowTime(r)}</span><div>${esc(r.text)} <a class="link sm" href="${r.href}" target="_blank" rel="noopener">${r.link}</a></div></li>`
           : `<li class="tl-${r.kind}"><span class="tm">${rowTime(r)}</span><div>${esc(r.text)}</div></li>`).join('')}</ol>${editing && unplaced.length
         ? `<select class="day-add" data-act="add" data-day="${i}" aria-label="${tx(`${i + 1}일차에 명소 추가`, `Add a sight to day ${i + 1}`)}"><option value="">${tx('＋ 명소 추가', '＋ Add a sight')}</option>${unplaced.map(s => `<option value="${esc(s.ko)}">${esc(spotName(s))}</option>`).join('')}</select>` : ''}</div>`).join('')}
     </div>
@@ -1828,6 +1930,19 @@ function renderTravel() {
   const bk = q => aff('booking', `https://www.booking.com/searchresults.${tx('ko', 'en-gb')}.html?ss=${enc(q)}&checkin=${d1}&checkout=${oneway ? addDays(d1, 1) : d2}&group_adults=${adults}&group_children=${kidAges.length}${ageQ}&no_rooms=1&lang=${tx('ko', 'en-gb')}&selected_currency=KRW`);
   const ag = q => aff('agoda', `https://www.agoda.com/${tx('ko-kr', 'en-us')}/search?textToSearch=${enc(q)}&checkIn=${d1}&los=${n}&adults=${adults}&children=${kidAges.length}${kidAges.length ? '&childages=' + kidAges.join(',') : ''}&rooms=1`);
   const gh = q => `https://www.google.com/travel/search?hl=${LANG}&curr=KRW&q=${enc(q + ' hotels')}`;
+  // 나라별 추천 숙소 (대표 도시): 고른 가격대는 테두리로 표시하고 일정의 체크인 장소로 씀
+  const picks = hotelsFor(c, ap), stay = getTaste().stay;
+  const hotelPanel = picks.length ? `<div class="panel hotel-picks">
+      <h4>${tx('추천 숙소', 'Hotel picks')} · ${esc(city)}</h4>
+      <div class="areas">${TASTE_STAY.map(([k, ic, ko, en], i) => {
+        const h = picks[i], q = `${h[0]} ${ap.en}`, on = stay === k;
+        return `<div class="area hotel${on ? ' on' : ''}"><small>${ic} ${tx(ko, en)}</small><b>${esc(h[0])}</b><p>${esc(tx(h[1], h[2]))} · ${esc(tx(h[3], h[4]))}</p>
+          <button type="button" class="btn${on ? '' : ' ghost'}" data-taste="stay" data-val="${k}" aria-pressed="${on}">${on ? tx('✓ 일정에 반영됨', '✓ In your plan') : tx('이 숙소로 일정 잡기', 'Use in my plan')}</button>
+          <div class="mini"><a href="${bk(q)}" target="_blank" rel="${rel('booking')}">${tx('부킹닷컴', 'Booking.com')}</a><a href="${ag(q)}" target="_blank" rel="${rel('agoda')}">${tx('아고다', 'Agoda')}</a><a href="${mapLink(h[0], ap.en)}" target="_blank" rel="noopener">${tx('지도', 'Map')}</a></div></div>`;
+      }).join('')}</div>
+      <p class="muted small">${tx(`가격대별 예시이며 순위나 평점이 아니에요. 이름은 ${HOTELS_CHECKED.replace('-', '년 ')}월에 지도·검색 자료로 확인했어요. 영업 여부·요금·객실 조건은 예약 전에 꼭 확인하세요.`, `One example per price level, not a ranking or rating. Names were checked against map and search results in ${MON[+HOTELS_CHECKED.slice(5) - 1]} ${HOTELS_CHECKED.slice(0, 4)}. Confirm opening status, rates and room terms before booking.`)}</p>
+    </div>`
+    : c.custom || !HOTELS[c.ko] ? '' : `<p class="muted small">${tx(`추천 숙소 이름은 ${esc(cityOf(c.aps[0]))}에서만 알려드려요. ${esc(city)}는 아래 지역별 검색을 이용해 주세요.`, `Named hotel picks are only for ${esc(cityOf(c.aps[0]))}. For ${esc(city)}, search by area below.`)}</p>`;
   $('#sec-hotels').innerHTML = `
     <div class="block-title"><h3>🏨 ${tx('호텔', 'Hotels')}</h3><small>${esc(city)} · ${oneway ? tx('1박 (편도)', '1 night (one way)') : nightsText(n)} · ${paxTxt}</small></div>
     <div class="links three">
@@ -1835,6 +1950,7 @@ function renderTravel() {
       <a class="lnk" href="${ag(ap.en)}" target="_blank" rel="${rel('agoda')}"><div><b>${tx('아고다', 'Agoda')}</b><span>${tx('아시아 숙소 특가', 'Deals across Asia')}</span></div><span class="arr">→</span></a>
       <a class="lnk" href="${gh(ap.en)}" target="_blank" rel="noopener"><div><b>${tx('Google 호텔', 'Google Hotels')}</b><span>${tx('지도로 위치·가격 비교', 'Compare location and price on a map')}</span></div><span class="arr">→</span></a>
     </div>
+    ${hotelPanel}
     <div class="panel">
       <h4>${tx('추천 숙소 지역', 'Where to stay')} · ${esc(city)}</h4>
       <div class="areas">${areasFor(c, ap).map(a => `

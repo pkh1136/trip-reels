@@ -331,6 +331,23 @@ button.mo:hover{filter:brightness(.95)}
 .tips li::before{content:"✓ ";color:var(--good);font-weight:800}
 
 /* 일정 */
+/* 취향 선택 · 추천 숙소 */
+.panel.taste{margin-bottom:12px;padding:16px}
+.taste-row{display:flex;gap:10px;align-items:flex-start;margin-bottom:8px}
+.taste-row>span{flex:0 0 84px;font-size:13.5px;font-weight:700;padding-top:3px}
+.taste-row>span small{display:block;font-size:11px;font-weight:500;color:var(--muted)}
+.taste-row>div{display:flex;flex-wrap:wrap;gap:6px}
+.taste .chip.on{background:var(--text);color:var(--bg);border-color:var(--text)}
+.taste p{margin-top:6px}
+.taste-hotel{font-size:14px}.taste-hotel small{color:var(--muted);margin-right:6px}
+.tl .tl-tag{color:var(--accent-ink);font-weight:600}
+.hotel-picks{margin-bottom:12px}
+.area.hotel{display:flex;flex-direction:column;align-items:flex-start;border:2px solid transparent}
+.area.hotel.on{border-color:var(--accent)}
+.area.hotel>small{font-size:12px;font-weight:700;color:var(--muted);margin-bottom:2px}
+.area.hotel p{margin-bottom:10px}
+.area.hotel .btn{margin-top:auto;font-size:13px;padding:6px 11px}
+.hotel-picks>p{margin-top:10px}
 .flight-times{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px}
 .flight-times label{display:flex;align-items:center;justify-content:space-between;gap:10px;background:var(--soft);border:1px solid var(--line);border-radius:12px;padding:8px 12px;font-size:13.5px;font-weight:700}
 .flight-times label[hidden]{display:none}
@@ -521,6 +538,9 @@ body.noscroll .fab{display:none}   /* 뷰어가 열려 있으면 플로팅 버�
   .grid .state{grid-column:auto}
   .carousel{grid-auto-columns:62%;margin:0 -16px;padding-left:16px;padding-right:16px;scroll-padding:16px}
   .info-grid,.plan{grid-template-columns:1fr}
+  .taste-row{flex-direction:column;gap:5px;margin-bottom:11px}
+  .taste-row>span{flex:none;padding-top:0}
+  .taste-row>span small{display:inline;margin-left:6px}
   .months{grid-template-columns:repeat(6,1fr)}
   .flight-times label{flex:1 1 100%}
   .kv{grid-template-columns:86px 1fr}
