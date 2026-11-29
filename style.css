@@ -333,13 +333,27 @@ button.mo:hover{filter:brightness(.95)}
 /* 일정 */
 /* 취향 선택 · 추천 숙소 */
 .panel.taste{margin-bottom:12px;padding:16px}
-.taste-row{display:flex;gap:10px;align-items:flex-start;margin-bottom:8px}
-.taste-row>span{flex:0 0 84px;font-size:13.5px;font-weight:700;padding-top:3px}
-.taste-row>span small{display:block;font-size:11px;font-weight:500;color:var(--muted)}
-.taste-row>div{display:flex;flex-wrap:wrap;gap:6px}
+/* 숙소·액티비티·식당 칸: 넓은 화면은 세 칸, 좁은 화면은 한 칸씩. 선택 버튼은 칸 너비에 맞춰 줄 수가 바뀜 */
+.taste-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+.taste-card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:12px;min-width:0}
+.taste-card.picked{border-color:var(--accent)}
+.taste-title{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px}
+.taste-title b{font-size:14.5px}
+.taste-title small{font-size:11.5px;font-weight:700;color:var(--muted);background:var(--soft);border-radius:999px;padding:3px 9px;white-space:nowrap}
+.taste-card.picked .taste-title small{background:var(--accent-soft);color:var(--accent-ink)}
+.taste-chips{display:grid;grid-template-columns:repeat(auto-fill,minmax(110px,1fr));gap:6px}
+.taste .chip{display:block;min-height:40px;padding:6px 8px;border-radius:12px;text-align:center;line-height:1.3}
 .taste .chip.on{background:var(--text);color:var(--bg);border-color:var(--text)}
-.taste p{margin-top:6px}
-.taste-hotel{font-size:14px}.taste-hotel small{color:var(--muted);margin-right:6px}
+.taste-pace{grid-column:1/-1}
+.taste-pace .taste-chips{grid-template-columns:repeat(3,minmax(0,1fr))}
+.taste p{margin-top:8px}
+.taste-hotel{font-size:14px;border-top:1px dashed var(--line);padding-top:8px;overflow-wrap:anywhere}
+.taste-hotel b,.taste-hotel small{display:block}.taste-hotel small{font-size:12px;color:var(--muted)}
+.taste-hotel em{display:block;font-style:normal;font-size:12px;font-weight:700;color:var(--accent-ink)}
+.taste-stay>.link{display:inline-block;margin-top:6px}
+.taste-reading{list-style:none;margin:10px 0 0;padding:9px 11px;background:var(--soft);border-radius:10px;font-size:12.5px}
+.taste-reading li+li{margin-top:4px}
+.area.hotel p.stay-dates{margin:-6px 0 10px;color:var(--accent-ink);font-weight:700}
 .tl .tl-tag{color:var(--accent-ink);font-weight:600}
 .hotel-picks{margin-bottom:12px}
 .area.hotel{display:flex;flex-direction:column;align-items:flex-start;border:2px solid transparent}
@@ -348,6 +362,7 @@ button.mo:hover{filter:brightness(.95)}
 .area.hotel p{margin-bottom:10px}
 .area.hotel .btn{margin-top:auto;font-size:13px;padding:6px 11px}
 .hotel-picks>p{margin-top:10px}
+@media (max-width:860px){.taste-grid{grid-template-columns:minmax(0,1fr)}}
 .flight-times{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px}
 .flight-times label{display:flex;align-items:center;justify-content:space-between;gap:10px;background:var(--soft);border:1px solid var(--line);border-radius:12px;padding:8px 12px;font-size:13.5px;font-weight:700}
 .flight-times label[hidden]{display:none}
@@ -537,11 +552,13 @@ body.noscroll .fab{display:none}   /* 뷰어가 열려 있으면 플로팅 버�
   .grid .vcard{scroll-snap-align:start}
   .grid .state{grid-column:auto}
   .carousel{grid-auto-columns:62%;margin:0 -16px;padding-left:16px;padding-right:16px;scroll-padding:16px}
-  .info-grid,.plan{grid-template-columns:1fr}
+  .info-grid,.plan{grid-template-columns:minmax(0,1fr)}
+  .budget{grid-template-columns:repeat(3,minmax(0,1fr))}
+  .tier b{font-size:clamp(12px,4.2vw,17px)}
   .taste-row{flex-direction:column;gap:5px;margin-bottom:11px}
   .taste-row>span{flex:none;padding-top:0}
   .taste-row>span small{display:inline;margin-left:6px}
-  .months{grid-template-columns:repeat(6,1fr)}
+  .months{grid-template-columns:repeat(6,minmax(0,1fr))}
   .flight-times label{flex:1 1 100%}
   .kv{grid-template-columns:86px 1fr}
   .wx-day span{font-size:19px}
