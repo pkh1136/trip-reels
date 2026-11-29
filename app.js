@@ -108,15 +108,20 @@ function timeDiff(d, ap, day) {
 const apPlaces = a => { const name = (a.koName || a.name).replace('(김포 출발)', ''); return [name, ...name.split(/[\s()·]+/), a.city || '', ...a.name.split(',')].filter(Boolean).map(norm); };
 const destByKo = ko => DESTS.find(d => d.ko === ko);
 const destBySlug = s => DESTS.find(d => d.slug === s);
+// 추천에서 고른 '도쿄 하네다 (HND)' 같은 입력은 괄호 안 공항 코드로 찾음
+const codeIn = q => /\(([A-Za-z]{3})\)\s*$/.exec(String(q))?.[1] || q;
 function findDest(q) {
-  const n = norm(q);
+  const n = norm(codeIn(q));
   if (!n) return null;
   return DESTS.find(d => norm(d.ko) === n || norm(d.name) === n || norm(d.city) === n || d.aliases.some(a => norm(a) === n)
                       || d.aps.some(a => norm(a.code) === n || norm(a.en) === n || apPlaces(a).includes(n)))
       || DESTS.find(d => n.length >= 2 && (norm(d.ko).includes(n) || norm(d.name).includes(n) || d.aliases.some(a => norm(a).includes(n))));
 }
 // 도시 이름·공항코드로 검색했으면 그 도시의 공항을 기본 선택
-const airportFor = (d, word) => (word && d.aps.find(a => norm(a.name).includes(norm(word)) || (a.koName && norm(a.koName).includes(norm(word))) || norm(a.en) === norm(word) || norm(a.code) === norm(word))) || d.aps[0];
+const airportFor = (d, name) => {
+  const word = name && codeIn(name);
+  return (word && (d.aps.find(a => norm(a.code) === norm(word)) || d.aps.find(a => norm(a.name).includes(norm(word)) || (a.koName && norm(a.koName).includes(norm(word))) || norm(a.en) === norm(word)))) || d.aps[0];
+};
 const cityOf = ap => ap.city || ap.name.split(' ')[0];
 const nm = s => s.name || s.ko;   // 명소의 표시 이름
 
@@ -317,6 +322,38 @@ DESTS.forEach(d => {
   }));
 });
 const KIND = tx(['국가', '도시', '명소'], ['Country', 'City', 'Sight']);
+// 도착 공항: 고르면 그 공항으로 바로 이동
+const AP_SUG = DESTS.flatMap(d => d.aps.map(a => ({ t: 3, label: a.name, sub: `${d.name}${a.time ? ' · ✈ ' + a.time : ''}`, d, ap: a.code, word: a.code, keys: [a.name, a.koName || a.name, a.en, a.code] })));
+const SUG_ORDER = { 0: 0, 3: 1, 1: 2, 2: 3 };   // 같은 점수면 국가 → 공항 → 도시 → 명소
+const SUG_MAX = 12;
+// 검색어에 맞는 항목을 고르고, 국가·도시 아래에는 관련 공항을 함께 보여줌
+function matchSuggestions(n) {
+  const matches = [...SUG, ...AP_SUG].map(s => {
+    const l = norm(s.label);
+    const score = l.startsWith(n) ? 0 : l.includes(n) ? 1 : s.keys.some(k => norm(k).startsWith(n)) ? 2 : s.keys.some(k => norm(k).includes(n)) ? 3 : -1;
+    return { s, score };
+  }).filter(x => x.score >= 0).sort((a, b) => a.score - b.score || SUG_ORDER[a.s.t] - SUG_ORDER[b.s.t]).map(x => x.s);
+  const list = [], shown = new Set();
+  const addAirport = (item, child) => { if (!shown.has(item.ap)) { shown.add(item.ap); list.push({ ...item, child }); } };
+  const airportsOf = d => AP_SUG.filter(x => x.d === d);
+  for (const s of matches) {
+    if (list.length >= SUG_MAX) break;
+    if (s.t === 3) addAirport(s);
+    else if (s.t === 0) {   // 나라 이름으로 찾았을 때만 그 나라의 공항을 모두 보여줌 (도시 이름으로 걸린 나라는 한 줄만)
+      list.push(s);
+      if ([s.label, s.d.ko, s.d.slug].some(x => norm(x).startsWith(n))) airportsOf(s.d).forEach(x => addAirport(x, true));
+    } else if (s.t === 1) {   // 공항이 있는 도시는 공항으로
+      const near = airportsOf(s.d).filter(x => cityOf(s.d.aps.find(a => a.code === x.ap)) === s.label);
+      if (near.length) near.forEach(x => addAirport(x));
+      else {   // 공항이 없는 도시(교토 등)는 도시 아래에, 그 도시를 근교로 둔 공항
+        list.push(s);
+        const via = s.d.aps.filter(a => spotsFor(s.d, a).some(p => p.g && p.g.split('·').includes(s.label)));
+        airportsOf(s.d).filter(x => via.some(a => a.code === x.ap)).forEach(x => addAirport(x, true));
+      }
+    } else list.push(s);
+  }
+  return list.slice(0, SUG_MAX);
+}
 let sugItems = [], sugIdx = -1;
 function suggest() {
   const q = $('#q').value.trim(), n = norm(q);
@@ -325,11 +362,7 @@ function suggest() {
     const list = [...recent, ...POPULAR.map(destByKo).filter(d => !recent.includes(d))].slice(0, 8);
     sugItems = list.map(d => SUG.find(s => s.t === 0 && s.d === d));
   } else {
-    sugItems = SUG.map(s => {
-      const l = norm(s.label);
-      const score = l.startsWith(n) ? 0 : l.includes(n) ? 1 : s.keys.some(k => norm(k).startsWith(n)) ? 2 : s.keys.some(k => norm(k).includes(n)) ? 3 : -1;
-      return { s, score };
-    }).filter(x => x.score >= 0).sort((a, b) => a.score - b.score || a.s.t - b.s.t).slice(0, 8).map(x => x.s);
+    sugItems = matchSuggestions(n);
   }
   sugIdx = n && sugItems.length ? 0 : -1;
   const hl = label => { const i = label.toLowerCase().indexOf(q.toLowerCase());
@@ -337,10 +370,10 @@ function suggest() {
   const hasRecent = !n && store.get('recent', []).length;
   $('#suggest').innerHTML = (n ? '' : `<li class="head">${hasRecent ? tx('최근 본 · 인기 여행지', 'Recent and popular') : tx('인기 여행지', 'Popular destinations')}</li>`)
     + (sugItems.length ? sugItems.map((s, i) => `
-      <li class="opt${i === sugIdx ? ' on' : ''}" role="option" id="sug${i}" aria-selected="${i === sugIdx}" data-i="${i}">
-        <span class="ic">${s.t === 0 ? s.d.flagImg : s.t === 1 ? '📍' : '📸'}</span>
+      <li class="opt${i === sugIdx ? ' on' : ''}${s.child ? ' child' : ''}" role="option" id="sug${i}" aria-selected="${i === sugIdx}" data-i="${i}">
+        <span class="ic">${s.t === 0 ? s.d.flagImg : s.t === 1 ? '📍' : s.t === 3 ? '✈️' : '📸'}</span>
         <span class="txt"><b>${hl(s.label)}</b><small>${esc(s.sub)}</small></span>
-        <span class="kind">${KIND[s.t]}</span></li>`).join('')
+        <span class="kind${s.t === 3 ? ' code' : ''}">${s.t === 3 ? s.ap : KIND[s.t]}</span></li>`).join('')
       : `<li class="head empty-sug">${tx(`'${esc(q)}'에 맞는 여행지가 없어요.<br>Enter를 누르면 영상을 직접 찾아볼게요.`, `No destination matches '${esc(q)}'.<br>Press Enter to search for videos.`)}</li>`);
   $('#suggest').hidden = false;
   $('#q').setAttribute('aria-expanded', 'true');
@@ -354,7 +387,7 @@ function moveSug(i) {
   $('#sug' + i)?.scrollIntoView({ block: 'nearest' });
 }
 function pickSug(s) {
-  $('#q').value = s.label; hideSuggest();
+  $('#q').value = s.t === 3 ? `${s.label} (${s.ap})` : s.label; hideSuggest();
   render(s.d, s.word, { spot: s.t === 2 ? s.label : null, ap: s.ap || null });
 }
 $('#q').addEventListener('input', suggest);
@@ -1858,6 +1891,54 @@ $('#savedBtn').addEventListener('click', () => {
   if (current) { history.pushState(null, '', withLang(location.pathname)); renderHome(); }
   setTimeout(() => $('#savedSec')?.scrollIntoView({ behavior: 'smooth' }), 50);
 });
+/* ---------- 프로필 (닉네임 · 자주 쓰는 출발 공항) ----------
+   서버가 없어 계정이 아니라 이 브라우저에만 저장. 비밀번호·이메일 같은 개인정보는 받지 않음 */
+const NAME_MAX = 20;
+const getProfile = () => { const p = store.get('profile'); return p && typeof p.name === 'string' && p.name ? p : null; };
+function updateProfileUI() {
+  const p = getProfile(), btn = $('#profileBtn');
+  btn.classList.toggle('on', !!p);
+  btn.innerHTML = p ? `<span class="avatar" aria-hidden="true">${esc([...p.name][0])}</span><span class="wide" aria-hidden="true">${esc(p.name)}</span>`
+    : `<span aria-hidden="true">👤</span><span class="wide" aria-hidden="true">${tx('가입', 'Join')}</span>`;
+  btn.setAttribute('aria-label', p ? tx(`${p.name}님 프로필`, `Profile of ${p.name}`) : tx('가입하고 프로필 만들기', 'Join and create a profile'));
+  $('#heroAsk').textContent = p ? tx(`${p.name}님, 어디로 떠나고 싶으세요?`, `${p.name}, where do you want to go?`) : tx('어디로 떠나고 싶으세요?', 'Where do you want to go?');
+}
+function openProfile() {
+  const p = getProfile(), dlg = $('#profileDlg'), from = p?.from || S.from;
+  dlg.innerHTML = `<form id="profileForm" novalidate>
+    <h2 id="profTitle">${p ? tx('내 프로필', 'My profile') : tx('떠날지도 시작하기', 'Join Maybe Go')}</h2>
+    <p class="dlg-note">${tx('이 브라우저에만 저장되는 프로필이에요. 비밀번호·이메일은 받지 않아요. 다른 기기에서는 보이지 않아요.', 'This profile is saved in this browser only. No password or email needed, and it does not appear on other devices.')}</p>
+    <label>${tx('닉네임', 'Nickname')}<input id="profName" maxlength="${NAME_MAX}" autocomplete="nickname" placeholder="${tx('예: 여행좋아', 'e.g. Wanderer')}" value="${esc(p?.name || '')}" required></label>
+    <label>${tx('자주 쓰는 출발 공항', 'Home airport')}<select id="profFrom">
+      <option value="ICN" ${from === 'ICN' ? 'selected' : ''}>${tx('인천 (ICN)', 'Incheon (ICN)')}</option>
+      <option value="GMP" ${from === 'GMP' ? 'selected' : ''}>${tx('김포 (GMP)', 'Gimpo (GMP)')}</option></select></label>
+    <p class="dlg-error" id="profError" role="alert" hidden>${tx('닉네임을 입력해 주세요.', 'Please enter a nickname.')}</p>
+    <div class="dlg-acts">
+      ${p ? `<button type="button" class="btn ghost" id="profDel">${tx('프로필 삭제', 'Delete profile')}</button>` : ''}
+      <button type="button" class="btn ghost" id="profCancel">${tx('취소', 'Cancel')}</button>
+      <button type="submit" class="btn">${p ? tx('저장', 'Save') : tx('가입하기', 'Join')}</button>
+    </div></form>`;
+  $('#profCancel').addEventListener('click', () => dlg.close());
+  $('#profDel')?.addEventListener('click', e => {   // 두 번 눌러야 삭제. 저장한 여행과 ♥는 남음
+    const b = e.currentTarget;
+    if (!b.dataset.sure) { b.dataset.sure = '1'; b.textContent = tx('한 번 더 누르면 삭제', 'Click again to delete'); return; }
+    store.del('profile'); updateProfileUI(); dlg.close(); toast(tx('프로필을 삭제했어요 · 저장한 여행은 그대로예요', 'Profile deleted · your saved trips are kept'));
+  });
+  $('#profileForm').addEventListener('submit', e => {
+    e.preventDefault();
+    const name = $('#profName').value.trim().slice(0, NAME_MAX);
+    if (!name) { $('#profError').hidden = false; return $('#profName').focus(); }
+    const next = { name, from: $('#profFrom').value };
+    store.set('profile', next);
+    if (!getProfile()) { $('#profError').textContent = tx('이 브라우저에서는 저장할 수 없어요. 사생활 보호 모드인지 확인해 주세요.', 'This browser cannot save the profile. Check if private mode is on.'); $('#profError').hidden = false; return; }
+    S.from = next.from; searchChanged(); updateProfileUI(); dlg.close();
+    toast(p ? tx('프로필을 저장했어요', 'Profile saved') : tx(`${name}님, 환영해요!`, `Welcome, ${name}!`));
+  });
+  dlg.showModal();
+  $('#profName').focus();
+}
+$('#profileBtn').addEventListener('click', openProfile);
+
 function applyTheme() {
   const t = document.documentElement.dataset.theme || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
   $('#themeIc').textContent = t === 'dark' ? '☀️' : '🌙';
@@ -1892,5 +1973,5 @@ $('#fabSearch').addEventListener('click', () => { scrollTo({ top: 0, behavior: '
    ========================================================= */
 // 제휴 링크가 하나라도 설정되어 있으면 하단에 제휴 고지 표시
 if (typeof AFFILIATE !== 'undefined' && Object.values(AFFILIATE).some(Boolean)) $('#affNote').hidden = false;
-applyTheme(); syncForm(); updateSavedCount(); route();
+applyTheme(); syncForm(); updateSavedCount(); updateProfileUI(); route();
 if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
