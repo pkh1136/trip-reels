@@ -20,9 +20,16 @@ const store = {
   del(k) { try { localStorage.removeItem('tr.' + k); } catch {} }
 };
 let toastTimer;
-function toast(msg) {
-  const t = $('#toast'); t.textContent = msg; t.classList.add('on');
-  clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove('on'), 2200);
+// act: { label, run } → 알림 끝에 바로가기 버튼 (누를 시간을 주려고 조금 더 오래 보임)
+function toast(msg, act) {
+  const t = $('#toast'); t.textContent = msg;
+  if (act) {
+    const b = document.createElement('button'); b.type = 'button'; b.className = 'toast-act'; b.textContent = act.label;
+    b.addEventListener('click', () => { t.classList.remove('on'); act.run(); });
+    t.append(' ', b);
+  }
+  t.classList.toggle('has-act', !!act); t.classList.add('on');
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove('on'), act ? 5000 : 2200);
 }
 
 /* ---------- 날짜 (로컬 시간 기준. toISOString은 UTC라 새벽에 날짜가 하루 밀림) ---------- */
@@ -219,7 +226,14 @@ $('#from').addEventListener('change', e => { S.from = e.target.value; searchChan
 /* ---------- 팝오버 공통 ---------- */
 function openPop(id) {
   $$('.pop').forEach(p => { if (p.id !== id) p.hidden = true; });
-  $('#' + id).hidden = false;
+  const p = $('#' + id); p.hidden = false; fitPop(p);
+}
+// 팝오버가 화면 오른쪽 밖으로 나가면 넘친 만큼 왼쪽으로 옮김 (예: 1024px 화면에서 두 달 달력). 모바일 바텀시트는 고정 위치라 제외
+function fitPop(p) {
+  p.style.translate = '';
+  if (getComputedStyle(p).position === 'fixed') return;
+  const over = p.getBoundingClientRect().right - (document.documentElement.clientWidth - 12);
+  if (over > 0) p.style.translate = `-${Math.ceil(over)}px 0`;
 }
 document.addEventListener('mousedown', e => {
   if (!e.target.closest('.field')) $$('.pop').forEach(p => p.hidden = true);
@@ -271,9 +285,16 @@ $('#cal').addEventListener('click', e => {
   if (!calStart || s <= calStart) { calStart = s; return renderCal(); }   // 오는 날은 가는 날 이후만 선택 가능
   S.d1 = calStart; S.d2 = s; calStart = null; $('#cal').hidden = true; searchChanged();
 });
-$('#cal').addEventListener('mouseover', e => {
+// 오는 날을 고르는 중에 마우스를 올린 날짜까지 범위를 미리 표시. 달력을 다시 그리지 않고 class만 바꿈
+// (다시 그리면 누르려던 버튼이 바뀌어 첫 클릭이 사라지고, iOS에서는 탭이 hover로만 처리되어 두 번 눌러야 함)
+function paintRange(hover) {
+  const a = calStart, b = hover && hover > a ? hover : null;
+  $$('#cal .day').forEach(el => { const s = el.dataset.d; el.classList.toggle('end', !!b && s === b); el.classList.toggle('in', !!b && s > a && s < b); });
+}
+$('#cal').addEventListener('pointerover', e => {
+  if (e.pointerType !== 'mouse') return;   // 터치는 미리보기 없이 바로 선택
   const day = e.target.closest('.day'); if (!calStart || !day || day.dataset.d === calHover) return;
-  calHover = day.dataset.d; renderCal();
+  calHover = day.dataset.d; paintRange(calHover);
 });
 
 /* ---------- 인원 (성인/소아/유아) ---------- */
@@ -323,18 +344,25 @@ DESTS.forEach(d => {
 });
 const KIND = tx(['국가', '도시', '명소'], ['Country', 'City', 'Sight']);
 // 도착 공항: 고르면 그 공항으로 바로 이동
-const AP_SUG = DESTS.flatMap(d => d.aps.map(a => ({ t: 3, label: a.name, sub: `${d.name}${a.time ? ' · ✈ ' + a.time : ''}`, d, ap: a.code, word: a.code, keys: [a.name, a.koName || a.name, a.en, a.code] })));
-const SUG_ORDER = { 0: 0, 3: 1, 1: 2, 2: 3 };   // 같은 점수면 국가 → 공항 → 도시 → 명소
+// 공항 항목은 보통 도시처럼 보여줌 (제목: 파리, 보조: 프랑스 · 샤를드골 (CDG) 도착). 공항 코드로 검색했을 때만 공항 이름으로
+const AP_SUG = DESTS.flatMap(d => d.aps.map(a => {
+  const city = cityOf(a), short = a.name.startsWith(city) ? a.name.slice(city.length).trim() : a.name;
+  return { t: 3, label: a.name, city, sub: `${d.name}${a.time ? ' · ✈ ' + a.time : ''}`,
+    citySub: `${d.name} · ${short ? short + ' ' : ''}(${a.code}) ${tx('도착', 'arrival')}${a.time ? ' · ✈ ' + a.time : ''}`, d, ap: a.code, word: a.code, keys: [a.name, a.koName || a.name, a.en, a.code] };
+}));
+const SUG_ORDER = { 0: 0, 3: 1, 1: 2, 2: 3 };   // 같은 점수면 국가 → 공항(도시) → 도시 → 명소
 const SUG_MAX = 12;
 // 검색어에 맞는 항목을 고르고, 국가·도시 아래에는 관련 공항을 함께 보여줌
+// 순위: 이름이 검색어로 시작 → 다른 이름(별칭·영문·도시)이 검색어로 시작 → 이름 중간에 포함 → 다른 이름 중간에 포함
+// (예: '파리'를 치면 '프랑스'가 '사막 사파리'보다 위)
 function matchSuggestions(n) {
   const matches = [...SUG, ...AP_SUG].map(s => {
     const l = norm(s.label);
-    const score = l.startsWith(n) ? 0 : l.includes(n) ? 1 : s.keys.some(k => norm(k).startsWith(n)) ? 2 : s.keys.some(k => norm(k).includes(n)) ? 3 : -1;
+    const score = l.startsWith(n) ? 0 : s.keys.some(k => norm(k).startsWith(n)) ? 1 : l.includes(n) ? 2 : s.keys.some(k => norm(k).includes(n)) ? 3 : -1;
     return { s, score };
   }).filter(x => x.score >= 0).sort((a, b) => a.score - b.score || SUG_ORDER[a.s.t] - SUG_ORDER[b.s.t]).map(x => x.s);
   const list = [], shown = new Set();
-  const addAirport = (item, child) => { if (!shown.has(item.ap)) { shown.add(item.ap); list.push({ ...item, child }); } };
+  const addAirport = (item, child) => { if (!shown.has(item.ap)) { shown.add(item.ap); list.push({ ...item, child, asAirport: norm(item.ap) === n }); } };
   const airportsOf = d => AP_SUG.filter(x => x.d === d);
   for (const s of matches) {
     if (list.length >= SUG_MAX) break;
@@ -369,11 +397,11 @@ function suggest() {
     return q && i >= 0 ? esc(label.slice(0, i)) + '<mark>' + esc(label.slice(i, i + q.length)) + '</mark>' + esc(label.slice(i + q.length)) : esc(label); };
   const hasRecent = !n && store.get('recent', []).length;
   $('#suggest').innerHTML = (n ? '' : `<li class="head">${hasRecent ? tx('최근 본 · 인기 여행지', 'Recent and popular') : tx('인기 여행지', 'Popular destinations')}</li>`)
-    + (sugItems.length ? sugItems.map((s, i) => `
+    + (sugItems.length ? sugItems.map((s, i) => { const asCity = s.t === 3 && !s.asAirport; return `
       <li class="opt${i === sugIdx ? ' on' : ''}${s.child ? ' child' : ''}" role="option" id="sug${i}" aria-selected="${i === sugIdx}" data-i="${i}">
-        <span class="ic">${s.t === 0 ? s.d.flagImg : s.t === 1 ? '📍' : s.t === 3 ? '✈️' : '📸'}</span>
-        <span class="txt"><b>${hl(s.label)}</b><small>${esc(s.sub)}</small></span>
-        <span class="kind${s.t === 3 ? ' code' : ''}">${s.t === 3 ? s.ap : KIND[s.t]}</span></li>`).join('')
+        <span class="ic">${s.t === 0 ? s.d.flagImg : s.t === 1 || asCity ? '📍' : s.t === 3 ? '✈️' : '📸'}</span>
+        <span class="txt"><b>${hl(asCity ? s.city : s.label)}</b><small>${esc(asCity ? s.citySub : s.sub)}</small></span>
+        <span class="kind${s.asAirport ? ' code' : ''}">${s.asAirport ? s.ap : KIND[asCity ? 1 : s.t]}</span></li>`; }).join('')
       : `<li class="head empty-sug">${tx(`'${esc(q)}'에 맞는 여행지가 없어요.<br>Enter를 누르면 영상을 직접 찾아볼게요.`, `No destination matches '${esc(q)}'.<br>Press Enter to search for videos.`)}</li>`);
   $('#suggest').hidden = false;
   $('#q').setAttribute('aria-expanded', 'true');
@@ -387,7 +415,7 @@ function moveSug(i) {
   $('#sug' + i)?.scrollIntoView({ block: 'nearest' });
 }
 function pickSug(s) {
-  $('#q').value = s.t === 3 ? `${s.label} (${s.ap})` : s.label; hideSuggest();
+  $('#q').value = s.t === 3 ? `${s.asAirport ? s.label : s.city} (${s.ap})` : s.label; hideSuggest();
   render(s.d, s.word, { spot: s.t === 2 ? s.label : null, ap: s.ap || null });
 }
 $('#q').addEventListener('input', suggest);
@@ -429,6 +457,22 @@ const NOT_TRAVEL = /\b(cira|goes-?\d*|nasa|noaa|landsat|sentinel|modis|copernicu
 const OLD_FILM = /\b(18[89]\d|19[0-7]\d)\b/;   // 1970년대 이전 기록 영상 (예: 'The Nixons in Guam … (1972)')
 // 군사·정치·뉴스·재난 영상 제외: 제목뿐 아니라 분류와 작성자까지 확인 (예: 괌을 검색하면 미군 홍보 영상이 대부분)
 const NOT_TRAVEL_SOURCE = /\b(navy|naval|marines|marine corps|usmc|army|air force|air base|national guard|coast guard|uscg|usaf|usns|uss|idf|jmnn|military|soldiers?|sailors?|airmen|troops|battalion|squadron|war|warfare|wwii|president\w*|minister\w*|governor|senator|congress\w*|elections?|electoral|politic\w*|summit|protests?|coup|speech|remarks|interview\w*|discussion|press|news|report\w*|embassy|human rights|derechos|economic\w*|clinton|reagan|nixon|obama|biden|voice of america|voa|typhoon|hurricane|cyclone|flood\w*|earthquake|covid|pandemic|satellite|nasa|noaa|cira|himawari|from space|eclipse|google earth|lecture|conference|wikimania|wikimedians|wikitongues|sign language|simpleshow|concerts?|singers?)\b/i;
+// 영어가 아닌 제목의 행사·스포츠·정치 영상 (악센트를 뗀 글자로 비교). 예: 아르헨티나를 검색하면 스페인어 시위·축구 영상이 섞임
+const NOT_TRAVEL_INTL = /\b(marcha|marche|manifestac\w*|protest\w*|huelga|greve|aborto\w*|abortolegal|ley|congreso|senado|eleccion\w*|eleicao|eleicoes|discurso|entrevista|noticia\w*|noticiero|militar\w*|policia|police|futbol|football|soccer|world cup|copa del mundo|copa america|mundial|penal(es|ty|ties)?|partido|seleccion|selecao|hinchas|torcida|festejos?|campeonato|championship)\b/;
+// 제목으로만 거르는 단체 활동·홍보·다큐 영상 (예: 'Resumen de actividades de Wikimedia Argentina', 공장 소개 영상)
+const NOT_TRAVEL_TITLE = /\b(wikimedia|wikipedia|wikidata|resumen|acerca de|documental|documentary|radiografia|fabrica|factory|salvemos|institucional|campana|campaign|tutorial|how to|install\w*)\b/;
+// 유튜브 영상을 내려받아 올린 파일 (다운로더 이름이 제목 앞에 붙음)
+const DOWNLOADER = /\b(y2mate|savefrom|ssyoutube|yt1s|snaptik|keepvid|ytmp3|4kdownload|tubemate)\b|^\S+\.(com|net|org|io|to|cc)\s*-\s/i;
+// 풍경·거리·명소가 담겼을 가능성이 높은 제목 → 앞쪽에 보여줌
+const TRAVEL_HINT = /\b(views?|panorama\w*|skyline|old town|downtown|city ?cent(er|re)|streets?|walk(ing)?|tour|drone|aerial|timelapse|time-lapse|sunset|sunrise|night|beach|coast|island|park|garden|cathedral|church|temple|mosque|palace|castle|fort(ress)?|museum|square|plaza|market|harbou?r|port|pier|bridge|tower|lake|river|mountains?|volcano|waterfalls?|falls|glacier|desert|canyon|valley|vista|paseo|calle|playa|catedral|iglesia|museo|parque|puerto|puente|mercado|cascada|glaciar|centro|avenida|lago|cerro|montana)\b/;
+// 화면에 보일 영상 제목: 파일명에서 화질 표기와 끝의 연도·날짜를 지우고, 길면 줄임 (원래 제목은 '원본' 링크에서 확인)
+function cleanTitle(t) {
+  let s = t.replace(/\b(2160|1440|1080|720|480|360)p\b|\b(4k|uhd|full ?hd)\b/gi, ' ');
+  for (let k = 0; k < 2; k++) s = s.replace(/[\s,]*[([]?\b(1[89]|20)\d{2}(-\d{2}){0,2}\b[)\]]?[\s,.]*$/, '');
+  s = s.replace(/\s{2,}/g, ' ').replace(/^[\s,·.\-–—]+|[\s,·.\-–—]+$/g, '').trim() || t;
+  const chars = [...s];
+  return chars.length > 40 ? chars.slice(0, 39).join('').trim() + '…' : s;
+}
 // 분류에 'Videos from Guam', '2021 in Guam'처럼 그 지역이라고 적혀 있는지
 function inPlace(categories, term) {
   const t = fold(term).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -437,7 +481,7 @@ function inPlace(categories, term) {
 }
 // 목록에 없는 여행지의 영상 검색
 function fetchVideos(term, limit = 12) {
-  return cached(`v3:${term}|${limit}`, async () => {
+  return cached(`v4:${term}|${limit}`, async () => {
     const url = 'https://commons.wikimedia.org/w/api.php?action=query&format=json&origin=*'
       + '&generator=search&gsrnamespace=6&gsrlimit=50&gsrsearch=' + enc('filetype:video ' + term)   // 걸러지는 영상이 많아 넉넉히 검색
       + '&prop=videoinfo&viprop=url|mime|size|derivatives|extmetadata&viextmetadatafilter=Categories|Artist&viurlwidth=640';
@@ -446,12 +490,13 @@ function fetchVideos(term, limit = 12) {
     return pages.map(pg => {
       const v = pg.videoinfo?.[0]; if (!v) return null;
       const title = pg.title.replace(/^File:/, '').replace(/\.\w+$/, '').replace(/_/g, ' ');
-      if (NOT_TRAVEL.test(title) || OLD_FILM.test(title)) return null;
+      if (NOT_TRAVEL.test(title) || OLD_FILM.test(title) || DOWNLOADER.test(title)) return null;
       const categories = v.extmetadata?.Categories?.value || '';
       const artist = String(v.extmetadata?.Artist?.value || '').replace(/<[^>]*>/g, ' ');
       if (NOT_TRAVEL_SOURCE.test(`${title} | ${categories} | ${artist}`)) return null;
+      if (NOT_TRAVEL_INTL.test(fold(`${title} | ${categories}`)) || NOT_TRAVEL_TITLE.test(fold(title))) return null;
       if (!fold(title).includes(fold(term))) return null;  // 제목에 검색어가 있는 영상만
-      const local = inPlace(categories, term);
+      const local = inPlace(categories, term), hint = TRAVEL_HINT.test(fold(title));
       const ders = (v.derivatives || []).filter(x => /webm|mp4/.test(x.type));
       const maxH = Math.max(0, ...ders.map(x => Math.min(x.height || 0, x.width || 0) || x.height || 0));
       if (ders.length && maxH < 400) return null;          // 저화질(360p 이하)만 있는 영상 제외
@@ -459,9 +504,9 @@ function fetchVideos(term, limit = 12) {
       const small = pick('480p') || pick('720p') || pick('360p');
       const big = pick('1080p') || pick('720p') || small;
       if (!small && v.size > 40e6) return null;            // 변환본 없는 큰 원본은 제외
-      return { local, video: { title, src: (small || v).src || v.url, hd: (big || v).src || v.url, poster: v.thumburl, page: v.descriptionurl } };
+      return { local, hint, video: { title: cleanTitle(title), src: (small || v).src || v.url, hd: (big || v).src || v.url, poster: v.thumburl, page: v.descriptionurl } };
     }).filter(Boolean)
-      .sort((a, b) => b.local - a.local)                   // 그 지역 분류에 속한 영상 먼저, 나머지는 검색 순서 유지
+      .sort((a, b) => b.local - a.local || b.hint - a.hint)   // 그 지역 분류 → 풍경·명소 제목 순, 나머지는 검색 순서 유지
       .slice(0, limit).map(x => x.video);
   });
 }
@@ -554,7 +599,12 @@ function toggleSaved(c, s) {
   return i < 0;
 }
 const savedFor = d => getSaved().filter(k => k.startsWith(d.ko + '|')).map(k => k.split('|')[1]);
-function updateSavedCount() { $('#savedCount').textContent = getSaved().length; }
+// 상단 '보관함' 버튼: 저장한 여행 + ♥ 명소 수
+function updateSavedCount() {
+  const trips = getTrips().filter(t => destByKo(t.ko)).length, spots = getSaved().length;
+  $('#savedCount').textContent = trips + spots;
+  $('#savedBtn').setAttribute('aria-label', tx(`보관함 · 여행 ${trips}개, 명소 ${spots}개`, `Saved · ${plural(trips, 'trip')}, ${plural(spots, 'place')}`));
+}
 function addRecent(ko) {
   const r = store.get('recent', []).filter(x => x !== ko); r.unshift(ko); store.set('recent', r.slice(0, 8));
 }
@@ -600,6 +650,11 @@ function route() {
   }
   if (p.get('q')) return render(p.get('q'), null, { push: false });
   if (legacy && !['main', 'top'].includes(legacy) && !legacy.startsWith('sec-')) return render(legacy, null, { push: false });
+  if (p.get('d')) {   // 없는 여행지 주소(?d=xyz): 알리고 주소에서 d를 지운 뒤 첫 화면
+    toast(tx(`'${p.get('d')}' 여행지를 찾지 못했어요 · 검색창에서 다시 찾아보세요`, `Couldn't find '${p.get('d')}' · try the search box`));
+    p.delete('d');
+    history.replaceState(null, '', location.pathname + (p.toString() ? '?' + p : '') + location.hash);
+  }
   renderHome();
 }
 addEventListener('popstate', route);
@@ -617,10 +672,10 @@ function renderHome() {
   const saved = getSaved();
   const goodNow = DESTS.filter(d => d.info.best?.includes(m)).slice(0, 10);
   const easy = DESTS.filter(d => d.visaFree && d.hours < 5).sort((a, b) => a.hours - b.hours);
-  let html = tripSections();
+  // 보관함: 저장한 여행(D-day 카드)과 ♥ 명소를 첫 화면 맨 위에 함께 (상단 보관함 버튼이 여기로 이동)
+  let html = `<div id="savedBox">${tripSections()}${saved.length ? savedSection() : ''}</div>`;
 
   if (recent.length) html += `<section class="home-sec"><h2 class="sec-h">${tx('최근 본 여행지', 'Recently viewed')}</h2><div class="chips">${recent.map(d => chip(d)).join('')}</div></section>`;
-  if (saved.length) html += savedSection();
 
   html += `<section class="home-sec"><h2 class="sec-h">🔥 ${tx('지금 인기 여행지', 'Popular right now')}</h2>
     <div class="carousel" role="list">${POPULAR.map(destByKo).map(d => { const file = COVER_IMG[d.ko] || SPOT_IMG[spotsFor(d, d.aps[0])[0].en]; return `
@@ -690,7 +745,7 @@ async function showCoverCredits() {
 function savedSection() {
   const groups = {};
   getSaved().forEach(k => { const [c, s] = k.split('|'); (groups[c] ||= []).push(s); });
-  return `<section class="home-sec" id="savedSec"><h2 class="sec-h">♥ ${tx('내 여행 보관함', 'Saved places')}</h2><div class="saved-list">${Object.entries(groups).map(([c, list]) => {
+  return `<section class="home-sec" id="savedSec"><h2 class="sec-h">♥ ${tx('찜한 명소', 'Saved places')}</h2><div class="saved-list">${Object.entries(groups).map(([c, list]) => {
     const d = destByKo(c); if (!d) return '';
     return `<div class="saved-row"><button type="button" class="saved-c" data-go="${c}">${d.flagImg}<b>${d.name}</b><small>${tx(`${list.length}곳 · 일정 보기 →`, `${plural(list.length, 'place')} · View plan →`)}</small></button>
       <div class="chips">${list.map(s => `<span class="chip static">${esc(spotTitle(s))}<button type="button" class="x-sm" data-unsave="${esc(c)}|${esc(s)}" aria-label="${esc(tx(`${s} 보관함에서 빼기`, `Remove ${spotTitle(s)} from saved`))}">×</button></span>`).join('')}</div></div>`;
@@ -728,7 +783,7 @@ const tripCity = t => { const a = destByKo(t.ko)?.aps.find(x => x.code === t.ap)
 // 지금 공항·검색 날짜로 새 여행을 저장
 function addTrip() {
   const t = { id: newTripId(), ko: current.ko, ap: curAp.code, city: cityOf(curAp), trip: S.trip, d1: S.d1, d2: S.trip === 'oneway' ? S.d1 : S.d2, checks: {} };
-  store.set('trips', [...getTrips(), t]);
+  store.set('trips', [...getTrips(), t]); updateSavedCount();
   return t;
 }
 function updateTrip(id, change) {
@@ -755,7 +810,7 @@ function tripCard(t, open) {
 function tripSections() {
   const trips = getTrips().filter(t => destByKo(t.ko)).sort((a, b) => a.d1.localeCompare(b.d1));
   const next = trips.filter(t => tripEnd(t) >= today()), past = trips.filter(t => tripEnd(t) < today()).reverse();
-  return (next.length ? `<section class="home-sec trips">${next.length > 1 ? `<h2 class="sec-h">✈ ${tx(`내 여행 ${next.length}개`, `My trips (${next.length})`)}</h2>` : ''}${next.map((t, i) => tripCard(t, i === 0)).join('')}</section>` : '')
+  return (next.length ? `<section class="home-sec trips"><h2 class="sec-h">✈ ${next.length > 1 ? tx(`내 여행 ${next.length}개`, `My trips (${next.length})`) : tx('내 여행', 'My trip')}</h2>${next.map((t, i) => tripCard(t, i === 0)).join('')}</section>` : '')
     + (past.length ? `<section class="home-sec"><h2 class="sec-h">🧳 ${tx('다녀온 여행', 'Past trips')}</h2><div class="past-trips">${past.map(t => `
       <div class="past-trip">${destByKo(t.ko).flagImg}<b>${esc(tripCity(t))}</b><small>${tripDates(t)}</small>
         <button type="button" class="btn ghost" data-open-trip="${esc(t.id)}">${tx('일정 보기', 'View plan')}</button><button type="button" class="btn ghost" data-del-trip="${esc(t.id)}">${tx('삭제', 'Delete')}</button></div>`).join('')}</div></section>` : '');
@@ -770,7 +825,7 @@ $('#main').addEventListener('click', e => {
   const del = e.target.closest('[data-del-trip]'); if (!del) return;
   if (!del.dataset.sure) { del.dataset.sure = '1'; del.textContent = tx('한 번 더 누르면 삭제', 'Click again to delete'); return; }   // 일정까지 지워지므로 두 번 확인
   const id = del.dataset.delTrip;
-  store.set('trips', getTrips().filter(t => t.id !== id)); moveTripData(id);
+  store.set('trips', getTrips().filter(t => t.id !== id)); moveTripData(id); updateSavedCount();
   toast(tx('여행을 삭제했어요', 'Trip deleted')); renderHome();
 });
 $('#main').addEventListener('change', e => {
@@ -827,8 +882,10 @@ function render(q, word, opts = {}) {
     <nav class="tabs" aria-label="${tx('여행지 메뉴', 'Destination menu')}">${SECTIONS.filter(([id]) => !(c.custom && ['plan'].includes(id)))
       .map(([id, l]) => `<a class="tab" href="#sec-${id}" data-sec="${id}">${l}</a>`).join('')}</nav>
     <section class="block" id="sec-spots" aria-labelledby="h-spots">
-      <div class="block-title"><h3 id="h-spots">🎬 <span id="spotCity">${esc(c.custom ? c.ko : cityOf(curAp))}</span> ${tx('명소 숏폼', 'sights on video')}</h3>
+      <div class="block-title"><h3 id="h-spots">${c.custom ? '🔎' : '🎬'} <span id="spotCity">${esc(c.custom ? c.ko : cityOf(curAp))}</span> ${c.custom ? tx('검색으로 찾은 영상', 'videos from search') : tx('명소 숏폼', 'sights on video')}</h3>
         <button type="button" class="btn reels" id="reelsBtn">▶ ${tx('릴스로 몰아보기', 'Watch as reels')}</button></div>
+      ${c.custom ? `<div class="custom-guide" id="customGuide"></div>
+      <p class="muted custom-warn" id="customWarn" hidden>${tx('자동으로 모은 영상이라 여행과 무관한 영상이 섞일 수 있어요.', 'These videos are collected automatically, so some may not be about travel.')}</p>` : ''}
       <div class="grid" id="grid"></div>
     </section>
     <section class="block" id="sec-info"></section>
@@ -854,7 +911,9 @@ function saveTrip() {
   const t = addTrip();
   moveTripData(curAp.code, t.id);   // 저장 전에 편집한 일정·항공 시각은 이 여행의 것
   renderPlan();
-  toast(tx(`${t.city} 여행을 저장했어요 · 첫 화면에서 D-${Math.max(0, dday(t.d1))}와 체크리스트를 볼 수 있어요`, `Saved your ${t.city} trip · see the countdown and checklist on the home page`));
+  // 숫자 뒤 조사(와/과)가 틀리지 않게 'D-37 카운트다운과'로 씀
+  toast(tx(`${t.city} 여행을 저장했어요 · D-${Math.max(0, dday(t.d1))} 카운트다운과 체크리스트는 보관함에서 볼 수 있어요`, `Saved your ${t.city} trip · see the countdown and checklist in Saved`),
+    { label: tx('보관함 보기', 'View saved'), run: openBox });
 }
 // 저장 버튼 문구: 지금 날짜의 여행이 저장돼 있는지에 따라
 function updateTripButton() {
@@ -870,6 +929,26 @@ async function shareLink(url, title, text, done) {
   } catch (e) { if (e?.name !== 'AbortError') prompt(tx('아래 링크를 복사하세요', 'Copy the link below'), url); }
 }
 
+/* ---------- 데이터에 없는 여행지 안내 ---------- */
+const MIN_CUSTOM_VIDEOS = 3;
+// 상세 정보가 없다고 알리고, 좌표가 가까운 지원 여행지 3곳(좌표를 못 찾으면 인기 여행지)과 YouTube 링크를 보여줌
+async function renderCustomGuide(c) {
+  const box = $('#customGuide'); if (!box) return;
+  box.innerHTML = `<div class="cg-txt"><b>🧭 ${tx('아직 상세 정보가 준비되지 않은 여행지예요', 'We don\'t have a full guide for this place yet')}</b>
+      <p class="muted">${tx('명소·일정·환율 정보가 갖춰진 여행지를 둘러보거나, YouTube에서 여행 영상을 찾아보세요.', 'Try a destination with sights, plans and prices ready, or look for travel videos on YouTube.')}</p></div>
+    <div class="cg-near"><small class="muted" id="cgLabel">${tx('비슷한 여행지 찾는 중…', 'Finding similar places…')}</small><div class="chips" id="cgChips"></div></div>
+    <a class="btn ghost" href="${ytLink(c.ko)}" target="_blank" rel="noopener">▶ ${tx('YouTube 쇼츠에서 보기', 'See YouTube Shorts')}</a>`;
+  let list = null;
+  try {
+    const g = await withTimeout(customGeo(c.ko), 6000);
+    if (g) list = DESTS.map(d => ({ d, at: cityCenter(spotsFor(d, d.aps[0])) })).filter(x => x.at)
+      .map(x => ({ d: x.d, dist: km([g.latitude, g.longitude], x.at) })).sort((a, b) => a.dist - b.dist).slice(0, 3).map(x => x.d);
+  } catch {}
+  if (current !== c || !$('#cgChips')) return;
+  $('#cgLabel').textContent = list?.length ? tx('가까운 여행지', 'Nearby destinations') : tx('인기 여행지', 'Popular destinations');
+  $('#cgChips').innerHTML = (list?.length ? list : POPULAR.slice(0, 3).map(destByKo)).map(d => chip(d)).join('');
+}
+
 /* ---------- 명소 카드 ---------- */
 const ytLink = name => 'https://www.youtube.com/results?search_query=' + enc(name + tx(' 여행 shorts', ' travel shorts'));
 const mapLink = (name, city) => 'https://www.google.com/maps/search/?api=1&query=' + enc(name + (city ? ' ' + city : ''));
@@ -880,6 +959,8 @@ async function renderSpots(focusSpot) {
   if ($('#spotCity')) $('#spotCity').textContent = c.custom ? c.ko : cityOf(curAp);
   if (!spots) {   // 데이터에 없는 여행지: Commons에서 직접 검색
     grid.innerHTML = `<div class="state">🔎 ${tx('영상을 찾는 중…', 'Searching for videos…')}</div>`;
+    $('#reelsBtn').hidden = true;
+    renderCustomGuide(c);
     let vids = [], term = c.ko;
     try {
       // Commons 파일 이름은 대부분 영어라, 한글 지명은 영문 지명으로 바꿔 검색 (예: 괌 → Guam)
@@ -887,13 +968,14 @@ async function renderSpots(focusSpot) {
       vids = await withTimeout(fetchVideos(term), 12000);
     } catch {}
     if (current !== c) return;
-    if (!vids.length) {
+    // 걸러내고 남은 영상이 적으면 엉뚱한 영상일 가능성이 커서 그리드 없이 안내만 보여줌 (YouTube 링크는 위 안내 카드에)
+    if (vids.length < MIN_CUSTOM_VIDEOS) {
       const label = `'${esc(c.ko)}${term !== c.ko ? ` (${esc(term)})` : ''}'`;
-      grid.innerHTML = `<div class="state"><b>🧭</b><p>${tx(`${label} 영상을 찾지 못했어요.`, `No videos found for ${label}.`)}</p>
-        <p class="muted">${tx('영문 지명(예: Bali, Prague)으로 검색하거나 YouTube에서 찾아보세요.', 'Try another spelling (e.g. Bali, Prague) or search YouTube.')}</p>
-        <a class="btn" href="${ytLink(c.ko)}" target="_blank" rel="noopener">▶ ${tx('YouTube 쇼츠에서 보기', 'See YouTube Shorts')}</a></div>`;
-      $('#reelsBtn').hidden = true; return;
+      grid.innerHTML = `<div class="state"><b>🧭</b><p>${tx(`${label} 여행 영상을 충분히 찾지 못했어요.`, `Couldn't find enough travel videos for ${label}.`)}</p>
+        <p class="muted">${tx('위의 YouTube 쇼츠 링크를 이용하거나, 영문 지명(예: Bali, Prague)으로 다시 검색해 보세요.', 'Use the YouTube Shorts link above, or try another spelling (e.g. Bali, Prague).')}</p></div>`;
+      return;
     }
+    $('#customWarn').hidden = false;
     spots = c.spots = vids.map(v => ({ ko: v.title, name: v.title, en: null, d: '', preset: [v] }));
   }
   $('#reelsBtn').hidden = false;
@@ -906,7 +988,7 @@ async function renderSpots(focusSpot) {
       </div>
       <div class="meta">${s.g ? `<span class="tag">🚆 ${tx('근교', 'Day trip')} · ${esc(s.g)}</span>` : ''}<h4>${esc(nm(s))}</h4>${s.d ? `<p>${esc(s.d)}</p>` : ''}
         ${s.en && SPOT_META[s.en] ? (m => `<p class="info-line">🕐 ${esc(tx(`${m.slot} 추천 · ${m.stay}시간`, `Best: ${m.slotName} · ${m.stay} h`))} · ${esc(m.fee)}${m.note ? ` · <b>${esc(m.note)}</b>` : ''}</p>`)(spotMeta(s)) : ''}
-        <div class="acts"><a class="pill" href="${ytLink(s.en || s.ko)}" target="_blank" rel="noopener">▶ ${tx('쇼츠', 'Shorts')}</a>
+        <div class="acts"><a class="pill yt" href="${ytLink(s.en || s.ko)}" target="_blank" rel="noopener" title="${tx('YouTube 쇼츠에서 이 명소 영상 더 보기', 'More videos of this sight on YouTube Shorts')}">▶ ${tx('쇼츠', 'Shorts')}</a>
         ${s.en ? `<a class="pill" href="${mapLink(s.en, '')}" target="_blank" rel="noopener" title="${tx('Google 지도에서 위치와 오늘 운영시간 확인', 'Location and today\'s opening hours on Google Maps')}">📍 ${tx('지도·운영시간', 'Map & hours')}</a>` : ''}</div></div>
     </article>`).join('');
   const cards = $$('.vcard', grid);
@@ -942,7 +1024,8 @@ $('#main').addEventListener('mouseover', e => { const card = e.target.closest('.
 
 function setBadge(el, html, cls = '') {
   const b = $('.badge', el); b.className = 'badge ' + cls; b.innerHTML = html;
-  if (cls.includes('cycle')) { b.setAttribute('role', 'button'); b.setAttribute('tabindex', '0'); b.setAttribute('aria-label', tx('다른 영상 보기', 'Show another video')); }
+  if (cls.includes('cycle')) { b.setAttribute('role', 'button'); b.setAttribute('tabindex', '0'); b.setAttribute('aria-label', tx('다른 영상 보기', 'Show another video')); b.title = tx('눌러서 이 명소의 다른 영상 보기', 'Tap to see another video of this sight'); }
+  else { ['role', 'tabindex', 'aria-label', 'title'].forEach(a => b.removeAttribute(a)); }   // 영상 → 사진으로 바뀌면 버튼 속성도 없앰
 }
 // 카드: 고정 대표 사진을 먼저 보여주고, 영상이 준비되면 그 위에 자연스럽게 겹쳐 재생
 const spotPhoto = s => s.en ? wikiImage(s.en).catch(() => null) : Promise.resolve(s.preset?.[0]?.poster || null);
@@ -988,7 +1071,7 @@ function setVideo(el, idx) {
   vid.setAttribute('muted', ''); vid.setAttribute('playsinline', ''); vid.setAttribute('aria-hidden', 'true');
   media.append(vid); el._v = vid;
   const n = el._vids.length;
-  setBadge(el, `${tx('영상', 'Video')} ${idx + 1}/${n} <span aria-hidden="true">⟳</span>`, 'cycle');   // 영상 수와 관계없이 같은 모양
+  setBadge(el, `▶ ${tx('영상', 'Video')} ${idx + 1}/${n} <span aria-hidden="true">⟳</span>`, 'cycle');   // 영상 수와 관계없이 같은 모양
   vid.addEventListener('playing', () => { vid.classList.add('on'); $('.skeleton', media)?.remove(); $('.badge', el).classList.add('live'); }, { once: true });
   vid.addEventListener('error', () => {   // 재생 실패 → 다음 후보 → 사진
     if (el._v !== vid) return;
@@ -1007,7 +1090,8 @@ function setPhoto(el, src, failed) {
   el._state = failed ? 'error' : 'photo'; el._v = null; el.classList.add('is-photo');   // 사진은 천천히 확대(켄 번즈)
   $('video', $('.media', el))?.remove();
   showPhoto(el, src);
-  setBadge(el, failed ? tx('사진 · 영상 연결 실패', 'Photo · video failed') : tx('사진 · 영상은 쇼츠에서', 'Photo · videos on Shorts'), 'photo');
+  // 사진만 있는 명소: 짧게 '📷 사진'. 영상은 카드 아래 강조된 '▶ 쇼츠' 버튼으로 안내
+  setBadge(el, failed ? tx('📷 사진 · 영상 연결 실패', '📷 Photo · video failed') : tx('📷 사진', '📷 Photo'), 'photo');
   if (failed && !$('.retry', el)) $('.media', el).insertAdjacentHTML('beforeend', `<button type="button" class="retry floating">${tx('영상 다시 시도', 'Retry video')}</button>`);
 }
 function setPlaceholder(el) {
@@ -1023,12 +1107,13 @@ function setError(el) {
 function stopVideos() { $$('.vcard video').forEach(v => v.pause()); }
 
 /* ---------- 릴스 뷰어 (스와이프 · 방향키 · 자동 넘기기) ---------- */
-let vIdx = 0, vTimer = null, vOrder = [];   // vOrder: 뷰어에서 보여줄 카드 순서 (카드 번호 목록), vIdx: 그 안의 위치
+let vIdx = 0, vTimer = null, vOrder = [], vOpener = null;   // vOrder: 뷰어에서 보여줄 카드 순서 (카드 번호 목록), vIdx: 그 안의 위치, vOpener: 뷰어를 연 버튼·카드
 const vCards = () => $$('#grid .vcard');
 const vCard = () => vCards()[vOrder[vIdx]];
 const likelyVideo = el => el._state ? el._state === 'video' || (el._state === 'loading' && hasVideo(el._spot)) : hasVideo(el._spot);
 async function openViewer(i, auto) {
   const cards = vCards(); if (!cards.length) return;
+  vOpener = auto ? $('#reelsBtn') : null;   // 카드로 열었으면 닫을 때 마지막으로 본 카드로 돌아감
   stopVideos();
   // '릴스로 몰아보기'는 영상이 있는 명소부터 보여주고 사진만 있는 명소는 뒤로. 카드를 눌러 열면 카드 순서 그대로
   const all = cards.map((_, k) => k);
@@ -1037,12 +1122,25 @@ async function openViewer(i, auto) {
   $('#vAuto').checked = auto || store.get('autoReels', false);
   showViewer(auto ? 0 : Math.max(0, vOrder.indexOf(i)));
   $('#vClose').focus();
+  // 처음 한 번만: 넘기는 방법 알려주기
+  if (!store.get('viewerHint', false)) {
+    store.set('viewerHint', true);
+    const h = $('#vHint');
+    h.textContent = matchMedia('(pointer: coarse)').matches ? tx('밀어서 다음 명소로 넘길 수 있어요', 'Swipe to see the next sight') : tx('← → 방향키나 마우스 휠로 넘길 수 있어요', 'Use ← → keys or the mouse wheel to browse');
+    h.hidden = false; setTimeout(() => { h.hidden = true; }, 2500);
+  }
 }
 async function showViewer(i) {
-  const cards = vCards(), n = vOrder.length; vIdx = (i + n) % n;
+  const cards = vCards(), n = vOrder.length;
+  if (i < 0 || i >= n) return;   // 처음·끝에서는 더 넘기지 않음 (돌아가며 반복하면 몇 번째인지 헷갈림)
+  vIdx = i;
   const el = cards[vOrder[vIdx]], s = el._spot, vid = $('#vVid'), img = $('#vImg');
   clearTimeout(vTimer); $('#vBar').style.transition = 'none'; $('#vBar').style.width = '0';
   $('#vCount').textContent = `${vIdx + 1} / ${n}`;
+  // 처음·끝 버튼 비활성화. 누르고 있던 버튼이 비활성화되면 포커스를 반대쪽 버튼으로 옮김
+  const prev = $('#vPrev'), next = $('#vNext'), had = document.activeElement;
+  prev.disabled = vIdx === 0; next.disabled = vIdx === n - 1;
+  if (had?.disabled) (had === prev ? next : prev).disabled ? $('#vClose').focus() : (had === prev ? next : prev).focus();
   $('#vTitle').textContent = nm(s); $('#vDesc').textContent = s.d || '';
   const vm = s.en && SPOT_META[s.en] ? spotMeta(s) : null;
   $('#vMeta').textContent = vm ? `🕐 ${tx(`${vm.slot} 추천 · 머무는 시간 약 ${vm.stay}시간`, `Best: ${vm.slotName} · stay about ${vm.stay} h`)} · ${vm.fee}${vm.note ? ' · ' + vm.note : ''}` : '';
@@ -1105,8 +1203,10 @@ function closeViewer() {
   clearTimeout(vTimer);
   const vid = $('#vVid'); vid.pause(); vid.removeAttribute('src'); vid.load();
   $('#vMap').removeAttribute('src');
-  $('#viewer').hidden = true; document.body.classList.remove('noscroll');
-  vCard()?.focus();
+  $('#viewer').hidden = true; document.body.classList.remove('noscroll'); $('#vHint').hidden = true;
+  // 카드를 눌러 열었으면 마지막으로 본 명소 카드로, '릴스로 몰아보기' 등 다른 버튼으로 열었으면 그 버튼으로 포커스를 돌려줌
+  const back = vOpener?.isConnected ? vOpener : vCard();
+  back?.focus();
 }
 $('#vClose').addEventListener('click', closeViewer);
 $('#vPrev').addEventListener('click', () => showViewer(vIdx - 1));
@@ -1128,7 +1228,7 @@ document.addEventListener('keydown', e => {
   else if (e.key === 'ArrowRight' || e.key === 'ArrowDown') { e.preventDefault(); showViewer(vIdx + 1); }
   else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') { e.preventDefault(); showViewer(vIdx - 1); }
   else if (e.key === 'Tab') {   // 포커스를 뷰어 안에 가둠
-    const f = $$('#viewer button:not([hidden]), #viewer a:not([hidden]), #viewer input').filter(x => x.offsetParent);
+    const f = $$('#viewer button:not([hidden]), #viewer a:not([hidden]), #viewer input').filter(x => x.offsetParent && !x.disabled);
     if (e.shiftKey && document.activeElement === f[0]) { e.preventDefault(); f.at(-1).focus(); }
     else if (!e.shiftKey && document.activeElement === f.at(-1)) { e.preventDefault(); f[0].focus(); }
   }
@@ -1428,7 +1528,7 @@ function tastePanel(c, t, { custom, all, placed }) {
   // 칸마다: 고른 개수를 어떻게 해석해 추천했는지
   const info = { stay: [], act: [], food: [] };
 
-  if (t.stay.length && !segs.length) info.stay.push(tx(`추천 숙소 이름은 ${cityOf(c.aps[0])}에서만 알려드려요. ${city} 숙소는 아래 호텔 칸에서 검색해 주세요.`, `Named hotel picks are only for ${cityOf(c.aps[0])}. Search ${city} stays in the Hotels section below.`));
+  if (t.stay.length && !segs.length) info.stay.push(tx(`${city} 숙소는 아래 호텔 칸에서 지역별로 찾아볼 수 있어요. (호텔 이름 추천은 ${cityOf(c.aps[0])} 기준)`, `Find ${city} stays by area in the Hotels section below. (Named hotel picks are for ${cityOf(c.aps[0])})`));
   if (stays.length > 1) info.stay.push(tx('여행 박수를 나눠 가성비 → 럭셔리 순으로 묵고, 옮기는 날은 일정에 표시해요.', 'Nights are split from value to luxury, and the moving day is shown in the plan.'));
   if (left.length) info.stay.push(tx(`여행이 ${stayNights()}박이라 일정에 넣지 못한 숙소가 있어요: ${left.map(s => s.name).join(', ')}`, `With ${plural(stayNights(), 'night')}, ${left.map(s => s.name).join(', ')} did not fit in the plan.`));
 
@@ -2016,7 +2116,7 @@ function renderTravel() {
       }).join('')}</div>
       <p class="muted small">${tx(`가격대별 예시이며 순위나 평점이 아니에요. 이름은 ${HOTELS_CHECKED.replace('-', '년 ')}월에 지도·검색 자료로 확인했어요. 영업 여부·요금·객실 조건은 예약 전에 꼭 확인하세요.`, `One example per price level, not a ranking or rating. Names were checked against map and search results in ${MON[+HOTELS_CHECKED.slice(5) - 1]} ${HOTELS_CHECKED.slice(0, 4)}. Confirm opening status, rates and room terms before booking.`)}</p>
     </div>`
-    : c.custom || !HOTELS[c.ko] ? '' : `<p class="muted small">${tx(`추천 숙소 이름은 ${esc(cityOf(c.aps[0]))}에서만 알려드려요. ${esc(city)}는 아래 지역별 검색을 이용해 주세요.`, `Named hotel picks are only for ${esc(cityOf(c.aps[0]))}. For ${esc(city)}, search by area below.`)}</p>`;
+    : c.custom || !HOTELS[c.ko] ? '' : `<p class="muted small">${tx(`${esc(city)} 숙소는 아래 지역별 검색으로 찾아보세요. (호텔 이름 추천: ${esc(cityOf(c.aps[0]))})`, `Search ${esc(city)} stays by area below. (Named hotel picks: ${esc(cityOf(c.aps[0]))})`)}</p>`;
   $('#sec-hotels').innerHTML = `
     <div class="block-title"><h3>🏨 ${tx('호텔', 'Hotels')}</h3><small>${esc(city)} · ${oneway ? tx('1박 (편도)', '1 night (one way)') : nightsText(n)} · ${paxTxt}</small></div>
     <div class="links three">
@@ -2093,11 +2193,13 @@ $('.logo').addEventListener('click', e => {
   e.preventDefault(); $('#q').value = '';
   history.pushState(null, '', withLang(location.pathname)); renderHome(); scrollTo({ top: 0, behavior: 'smooth' });
 });
-$('#savedBtn').addEventListener('click', () => {
-  if (!getSaved().length) return toast(tx('명소 카드의 ♥를 누르면 보관함에 담겨요', 'Tap ♥ on a sight card to save it'));
+// 보관함 = 저장한 여행 + ♥ 명소. 첫 화면 맨 위(#savedBox)에 모여 있음
+function openBox() {
+  if (!getTrips().some(t => destByKo(t.ko)) && !getSaved().length) return toast(tx('여행을 저장하거나 명소 카드의 ♥를 누르면 보관함에 모여요', 'Save a trip or tap ♥ on a sight card to keep it here'));
   if (current) { history.pushState(null, '', withLang(location.pathname)); renderHome(); }
-  setTimeout(() => $('#savedSec')?.scrollIntoView({ behavior: 'smooth' }), 50);
-});
+  setTimeout(() => $('#savedBox')?.scrollIntoView({ behavior: 'smooth' }), 50);
+}
+$('#savedBtn').addEventListener('click', openBox);
 /* ---------- 프로필 (닉네임 · 자주 쓰는 출발 공항) ----------
    서버가 없어 계정이 아니라 이 브라우저에만 저장. 비밀번호·이메일 같은 개인정보는 받지 않음 */
 const NAME_MAX = 20;
@@ -2106,14 +2208,15 @@ function updateProfileUI() {
   const p = getProfile(), btn = $('#profileBtn');
   btn.classList.toggle('on', !!p);
   btn.innerHTML = p ? `<span class="avatar" aria-hidden="true">${esc([...p.name][0])}</span><span class="wide" aria-hidden="true">${esc(p.name)}</span>`
-    : `<span aria-hidden="true">👤</span><span class="wide" aria-hidden="true">${tx('가입', 'Join')}</span>`;
-  btn.setAttribute('aria-label', p ? tx(`${p.name}님 프로필`, `Profile of ${p.name}`) : tx('가입하고 프로필 만들기', 'Join and create a profile'));
+    : `<span aria-hidden="true">👤</span><span class="wide" aria-hidden="true">${tx('프로필', 'Profile')}</span>`;
+  // 계정 가입이 아니라 이 브라우저에 닉네임만 저장하므로 '가입' 대신 '프로필'
+  btn.setAttribute('aria-label', p ? tx(`${p.name}님 프로필`, `Profile of ${p.name}`) : tx('프로필 만들기', 'Create profile'));
   $('#heroAsk').textContent = p ? tx(`${p.name}님, 어디로 떠나고 싶으세요?`, `${p.name}, where do you want to go?`) : tx('어디로 떠나고 싶으세요?', 'Where do you want to go?');
 }
 function openProfile() {
   const p = getProfile(), dlg = $('#profileDlg'), from = p?.from || S.from;
   dlg.innerHTML = `<form id="profileForm" novalidate>
-    <h2 id="profTitle">${p ? tx('내 프로필', 'My profile') : tx('떠날지도 시작하기', 'Join Maybe Go')}</h2>
+    <h2 id="profTitle">${p ? tx('내 프로필', 'My profile') : tx('프로필 만들기', 'Create profile')}</h2>
     <p class="dlg-note">${tx('이 브라우저에만 저장되는 프로필이에요. 비밀번호·이메일은 받지 않아요. 다른 기기에서는 보이지 않아요.', 'This profile is saved in this browser only. No password or email needed, and it does not appear on other devices.')}</p>
     <label>${tx('닉네임', 'Nickname')}<input id="profName" maxlength="${NAME_MAX}" autocomplete="nickname" placeholder="${tx('예: 여행좋아', 'e.g. Wanderer')}" value="${esc(p?.name || '')}" required></label>
     <label>${tx('자주 쓰는 출발 공항', 'Home airport')}<select id="profFrom">
@@ -2123,7 +2226,7 @@ function openProfile() {
     <div class="dlg-acts">
       ${p ? `<button type="button" class="btn ghost" id="profDel">${tx('프로필 삭제', 'Delete profile')}</button>` : ''}
       <button type="button" class="btn ghost" id="profCancel">${tx('취소', 'Cancel')}</button>
-      <button type="submit" class="btn">${p ? tx('저장', 'Save') : tx('가입하기', 'Join')}</button>
+      <button type="submit" class="btn">${tx('저장', 'Save')}</button>
     </div></form>`;
   $('#profCancel').addEventListener('click', () => dlg.close());
   $('#profDel')?.addEventListener('click', e => {   // 두 번 눌러야 삭제. 저장한 여행과 ♥는 남음
@@ -2146,8 +2249,36 @@ function openProfile() {
 }
 $('#profileBtn').addEventListener('click', openProfile);
 
+/* ---------- 설정 (모바일: 언어·글자 크기·테마를 한 곳에서) ----------
+   각 항목은 상단의 원래 버튼(언어·글자 크기·테마)을 대신 눌러 같은 동작을 함 */
+const curTheme = () => document.documentElement.dataset.theme || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+function openSettings() {
+  const dlg = $('#setDlg');
+  const row = (label, opts) => `<div class="set-row"><span>${label}</span><div class="seg" role="radiogroup" aria-label="${label}">${opts.map(([k, text, on]) =>
+    `<button type="button" role="radio" data-set="${k}" aria-checked="${on}">${text}</button>`).join('')}</div></div>`;
+  const draw = () => {
+    const lg = document.documentElement.dataset.fs === 'lg', dark = curTheme() === 'dark';
+    dlg.innerHTML = `<h2 id="setTitle">${tx('설정', 'Settings')}</h2>
+      ${row(tx('언어', 'Language'), [['ko', '한국어', !EN], ['en', 'English', EN]])}
+      ${row(tx('글자 크기', 'Text size'), [['md', tx('기본', 'Default'), !lg], ['lg', tx('크게', 'Large'), lg]])}
+      ${row(tx('화면 테마', 'Theme'), [['light', tx('라이트', 'Light'), !dark], ['dark', tx('다크', 'Dark'), dark]])}
+      <div class="dlg-acts"><button type="button" class="btn" data-set="close">${tx('닫기', 'Close')}</button></div>`;
+  };
+  draw();
+  dlg.onclick = e => {
+    const k = e.target.closest('[data-set]')?.dataset.set; if (!k) return;
+    if (k === 'close') return dlg.close();
+    if (k === (EN ? 'ko' : 'en')) return $('#langBtn').click();   // 언어는 페이지를 다시 불러옴
+    if ((k === 'lg' || k === 'md') && (k === 'lg') !== (document.documentElement.dataset.fs === 'lg')) $('#fsBtn').click();
+    if ((k === 'light' || k === 'dark') && k !== curTheme()) $('#themeBtn').click();
+    draw(); dlg.querySelector(`[data-set="${k}"]`)?.focus();
+  };
+  dlg.showModal();
+}
+$('#setBtn').addEventListener('click', openSettings);
+
 function applyTheme() {
-  const t = document.documentElement.dataset.theme || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+  const t = curTheme();
   $('#themeIc').textContent = t === 'dark' ? '☀️' : '🌙';
   $('#themeBtn').setAttribute('aria-label', t === 'dark' ? tx('라이트 모드로 전환', 'Switch to light mode') : tx('다크 모드로 전환', 'Switch to dark mode'));
   document.querySelector('meta[name=theme-color]').content = t === 'dark' ? '#0f1420' : '#ff6b4a';

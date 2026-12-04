@@ -67,6 +67,10 @@ button{cursor:pointer}
 .dlg-error{font-size:13px;color:var(--accent-ink);font-weight:700;margin-top:10px}
 .dlg-acts{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px;margin-top:22px}
 .dlg-acts #profDel{margin-right:auto}
+/* 설정 버튼·시트: 넓은 화면에서는 상단에 언어·글자 크기·테마 버튼이 따로 있으므로 숨김 */
+.set-btn{display:none}
+.set-row{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-top:18px;font-size:14.5px;font-weight:700}
+.set-row .seg button{min-height:38px;padding:5px 16px;font-size:14px}
 .suggest li.opt.child{padding-left:34px}
 .suggest li.opt.child .ic{width:28px;height:28px;font-size:13px}
 .suggest .kind.code{font-weight:800;letter-spacing:.03em;color:var(--accent-ink)}
@@ -164,9 +168,20 @@ button.chip:hover{border-color:var(--accent);color:var(--accent-ink)} button.chi
 .panel h4{font-size:14px;color:var(--muted);font-weight:600;margin-bottom:12px}
 .state{grid-column:1/-1;text-align:center;color:var(--muted);padding:48px 16px;display:flex;flex-direction:column;align-items:center;gap:8px}
 .state b{font-size:40px}
+/* 데이터에 없는 여행지 안내 카드 */
+.custom-guide{display:flex;flex-wrap:wrap;align-items:center;gap:14px 20px;background:var(--soft);border:1px solid var(--line);border-radius:var(--radius);padding:16px 18px;margin-bottom:14px}
+.custom-guide:empty{display:none}
+.custom-guide .cg-txt{flex:1 1 280px}
+.custom-guide .cg-txt b{font-size:15px}
+.custom-guide .cg-txt p{font-size:13.5px;margin-top:4px}
+.custom-guide .cg-near{display:flex;flex-direction:column;gap:6px}
+.custom-warn{font-size:13px;margin:-4px 0 12px}
 .skeleton-line{height:70px;border-radius:12px;background:linear-gradient(100deg,var(--soft2) 30%,var(--soft) 50%,var(--soft2) 70%);background-size:300% 100%;animation:sh 1.4s infinite}
 .toast{position:fixed;left:50%;bottom:24px;transform:translate(-50%,20px);background:#1b2333;color:#fff;border-radius:12px;padding:10px 16px;font-size:14px;opacity:0;pointer-events:none;transition:.25s;z-index:80;max-width:calc(100vw - 32px);text-align:center}
 .toast.on{opacity:1;transform:translate(-50%,0)}
+.toast.on.has-act{pointer-events:auto}
+.toast-act{margin-left:8px;border:0;border-radius:8px;background:var(--accent);color:#fff;font-weight:700;font-size:13px;padding:5px 10px;min-height:32px}
+#savedBox{scroll-margin-top:16px}
 
 /* ---------- 첫 화면 ---------- */
 .home-sec{margin-bottom:36px}
@@ -278,6 +293,8 @@ section.block{scroll-margin-top:72px;margin-top:40px}
 .acts{display:flex;gap:6px;margin-top:8px}
 .pill{display:inline-flex;align-items:center;gap:4px;font-size:12.5px;font-weight:600;background:#ffffff2e;backdrop-filter:blur(4px);border-radius:8px;padding:4px 9px}
 .pill:hover{background:#ffffff4d}
+.pill.yt{background:var(--accent);color:#fff}   /* 영상을 더 보는 주 버튼이라 강조 */
+.pill.yt:hover{background:var(--accent);filter:brightness(1.08)}
 .btn.reels{background:var(--text);border-color:var(--text);color:var(--bg)}
 
 /* 정보 */
@@ -488,8 +505,12 @@ body.noscroll .fab{display:none}   /* 뷰어가 열려 있으면 플로팅 버�
 .v-auto{display:flex;align-items:center;gap:6px;font-size:13.5px;font-weight:600;width:100%;margin-top:6px;cursor:pointer}
 .v-auto input{accent-color:var(--accent);width:17px;height:17px}
 .v-credit{font-size:12px !important;color:#ffffff80 !important;margin-top:auto}
-.v-nav{position:absolute;top:50%;transform:translateY(-50%);width:48px;height:48px;border-radius:50%;border:0;background:#ffffff26;color:#fff;font-size:28px;line-height:1}
-.v-nav:hover{background:#ffffff40}
+/* 이전·다음: 밝은 사진 위에서도 보이게 어두운 반투명 배경 + 흐림 + 테두리 */
+.v-nav{position:absolute;top:50%;transform:translateY(-50%);width:48px;height:48px;border-radius:50%;border:1px solid #ffffff40;background:rgba(0,0,0,.45);-webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px);color:#fff;font-size:28px;line-height:1}
+.v-nav:hover:not(:disabled){background:rgba(0,0,0,.65)}
+.v-nav:disabled{opacity:.25;cursor:default}
+.v-hint{position:absolute;left:50%;bottom:24px;translate:-50% 0;margin:0;padding:8px 14px;border-radius:999px;background:rgba(0,0,0,.6);color:#fff;font-size:13.5px;font-weight:600;white-space:nowrap;pointer-events:none;animation:hint-in .3s ease-out}
+@keyframes hint-in{from{opacity:0;transform:translateY(8px)}}
 .v-prev{left:16px} .v-next{right:calc(min(360px,100%) + 16px)}
 .v-close{position:absolute;top:14px;right:16px;width:42px;height:42px;border-radius:50%;border:0;background:#ffffff26;color:#fff;font-size:26px;line-height:1}
 
@@ -518,7 +539,29 @@ body.noscroll .fab{display:none}   /* 뷰어가 열려 있으면 플로팅 버�
   .profile-btn.on{padding:0 6px}
   .top-acts{gap:4px}
   .logo{white-space:nowrap;font-size:17px;gap:6px}
-  .icon-btn{min-width:34px;height:34px;padding:0 8px}
+  /* 모바일 상단: 언어·글자 크기·테마는 ⚙ 설정 하나로 묶고, 남은 버튼은 손가락으로 누르기 쉬운 44px */
+  #langBtn,#fsBtn,#themeBtn{display:none}
+  .set-btn{display:inline-flex;font-size:18px}
+  .icon-btn{min-width:44px;height:44px;padding:0 10px}
+  /* 작은 버튼·체크박스의 터치 영역 넓히기 (모양은 그대로) */
+  .seg button{min-height:38px}
+  .check{min-height:44px}
+  .check input{width:20px;height:20px}
+  .check-item{min-height:44px}
+  .check-item input{width:20px;height:20px}
+  .chip{min-height:40px}
+  .chip.sm{min-height:36px}
+  .tab{min-height:40px;display:inline-flex;align-items:center}
+  .heart{width:40px;height:40px}
+  .pill{min-height:32px;padding:6px 11px}
+  .x-sm{position:relative}
+  .x-sm::after{content:"";position:absolute;inset:-12px}
+  .cal-nav{width:44px;height:44px}
+  .btn{min-height:44px;justify-content:center}
+  .saved-c{min-height:44px;width:100%}
+  .mini{gap:8px}
+  .mini a{display:inline-flex;align-items:center;min-height:40px;padding:6px 12px;font-size:13px}
+  .mo{padding:12px 0}
   .wrap{padding:0 16px}
   /* 모바일 첫 화면: 여백을 줄여 아래 여행지 사진이 더 빨리 보이게 */
   .hero .wrap{padding-top:14px;padding-bottom:22px}
@@ -569,10 +612,10 @@ body.noscroll .fab{display:none}   /* 뷰어가 열려 있으면 플로팅 버�
   *,*::before,*::after{animation:none !important;transition:none !important;scroll-behavior:auto !important}
 }
 
-/* 아주 좁은 화면(360px 이하): 상단 버튼 5개가 한 줄에 들어가게 */
+/* 아주 좁은 화면(360px 이하): 상단 버튼 3개(프로필·보관함·설정)가 로고와 한 줄에 들어가게 */
 @media (max-width:360px){
   .logo{font-size:15px;gap:5px}
   .logo i{width:22px;height:22px;border-radius:7px;font-size:10px}
   .top-acts{gap:2px}
-  .icon-btn{min-width:30px;height:32px;padding:0 6px;font-size:13px}
+  .icon-btn{padding:0 8px}
 }
